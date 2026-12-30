@@ -1,0 +1,91 @@
+"""
+AI Music Studio 18.0 - Modular Edition (Anti-Bad-Music Upgrade).
+
+Nạp lười (lazy import) để:
+  * `import music_engine` không kéo theo torch/numpy/mido khi chưa cần
+  * chạy được pipeline thuần Python (fallback composer) ở máy thiếu thư viện
+  * khởi động CLI nhanh hơn rõ rệt
+"""
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+__version__ = "18.0.0"
+
+# tên public -> module chứa nó
+_EXPORTS = {
+    # constants / utils
+    "SCALES": "constants", "PROGRESSIONS": "constants",
+    "SECTION_PROGRESSIONS": "constants", "DYNAMIC_ARC": "constants",
+    "SECTION_LAYERS": "constants", "INSTRUMENTS": "constants",
+    "KEY_ROOTS": "constants", "NAME_POOL": "constants",
+    "PERSONALITY_TAGS": "constants", "FALLBACK_SPELL": "constants",
+    "GM_DRUMS": "constants", "RHYTHM_TEMPLATES": "constants",
+    "SECTION_TEXTURE": "constants", "SECTION_RHYTHM": "constants",
+    "INSTRUMENT_RANGE": "constants",
+    "safe_call": "utils", "sanitize_idea": "utils",
+    "auto_repair_notes": "utils", "StateManager": "utils",
+    "VietnameseSpellCorrector": "spell_corrector",
+    # nền tảng mới
+    "theory": "theory",
+    "Track": "midi_io", "MidiData": "midi_io", "write_midi": "midi_io",
+    "read_midi": "midi_io", "notes_from_midi": "midi_io", "midi_info": "midi_io",
+    "HarmonyEngine": "harmony_engine", "ChordPlan": "harmony_engine",
+    "RhythmEngine": "rhythm_engine",
+    "MelodyShaper": "melody_shaper",
+    "StructureEngine": "structure_engine", "SectionSpan": "structure_engine",
+    "Arranger": "arranger",
+    "QualityGate": "quality_gate", "QualityReport": "quality_gate",
+    "RepairEngine": "repair",
+    "FallbackComposer": "fallback_composer",
+    "RemiDecoder": "remi_decoder",
+    "QualityReportWriter": "report",
+    "AudioQC": "audio_qc",
+    "MusicPipeline": "pipeline", "PipelineResult": "pipeline",
+    # lớp cũ (đã sửa lỗi)
+    "DurationGuard": "duration_guard",
+    "MidiSanitizer": "midi_sanitizer",
+    "AudioStabilizer": "audio_stabilizer",
+    "MusicCritic": "music_critic",
+    "MP3Converter": "mp3_converter",
+    "BatchReport": "batch_report",
+    "CompositionPlan": "planner", "CognitivePlanner": "planner",
+    "CoCreationSession": "cocreation",
+    "SelfCritic": "self_critic",
+    "AutoTuner": "auto_tuner",
+    "PersonalIdentity": "identity", "append_identity": "identity",
+    "load_history": "identity", "find_by_fingerprint": "identity",
+    "MusicSpec": "spec", "IdeaParser": "spec",
+    "SectionDiversityEngine": "diversity",
+    "MidiTokDecoder": "decoder",
+    "NoteFilter": "note_filter",
+    "MelodySanitizer": "melody_sanitizer",
+    "MotifEngine": "motif_engine",
+    "VoiceLeading": "voice_leading",
+    "ChordEngine": "chord_engine",
+    "DynamicEngine": "dynamic_engine",
+    "GrooveEngine": "groove_engine",
+    "LayerEngine": "layer_engine",
+    "ScaleMask": "scale_mask",
+    "AdaptiveChunkSizer": "adaptive_chunk",
+    "Composer": "composer",
+    "write_midi_from_notes": "midi_writer",
+    "batch_generate_and_pick": "batch_generator",
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    mod_name = _EXPORTS.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module 'music_engine' has no attribute {name!r}")
+    mod = importlib.import_module(f".{mod_name}", __name__)
+    value = getattr(mod, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return __all__
