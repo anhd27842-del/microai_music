@@ -1,3 +1,245 @@
+"""CLI - Giao diện dòng lệnh & menu tương tác cho AI Music Studio 18.0."""
+from __future__ import annotations
+
+import argparse
+import importlib
+import shutil
+import sys
+from pathlib import Path
+from typing import Optional
+
+from . import ui
+from .constants import INSTRUMENTS, KEY_ROOTS, SCALES
+from .ui import C, Menu, c
+
+# ============================================================================
+# PRESETS & OPTIONS (dùng cho interactive_menu & CLI)
+# ============================================================================
+QUALITY_PRESETS = {
+    "mượt": {
+        "description": "Cân bằng, tự nhiên, ít nhảy quãng (khuyến nghị)",
+        "temperature": 0.85,
+        "rep_penalty": 1.15,
+        "top_p": 0.92,
+        "top_k": 40,
+        "density": 0.9,
+        "bar_snap": True,
+        "max_leap": 9,
+    },
+    "sáng tạo": {
+        "description": "Đa dạng giai điệu hơn, bất ngờ hơn",
+        "temperature": 1.05,
+        "rep_penalty": 1.18,
+        "top_p": 0.95,
+        "top_k": 60,
+        "density": 1.1,
+        "bar_snap": False,
+        "max_leap": 12,
+    },
+    "ổn định": {
+        "description": "An toàn, dễ nghe, bám sát thang âm",
+        "temperature": 0.70,
+        "rep_penalty": 1.12,
+        "top_p": 0.88,
+        "top_k": 32,
+        "density": 0.8,
+        "bar_snap": True,
+        "max_leap": 7,
+    },
+    "năng lượng": {
+        "description": "Dày nốt, phù hợp EDM/Pop/Rock sôi động",
+        "temperature": 0.95,
+        "rep_penalty": 1.10,
+        "top_p": 0.94,
+        "top_k": 50,
+        "density": 1.35,
+        "bar_snap": True,
+        "max_leap": 12,
+    },
+}
+
+_INST_DESC = {
+    "piano": "Dương cầm acoustic ấm áp",
+    "epiano": "Electric piano mềm mại (lofi/jazz)",
+    "strings": "Dàn dây du dương, kịch tính",
+    "synth": "Synth điện tử hiện đại",
+    "pad": "Pad nền ambient rộng",
+    "guitar": "Guitar mộc tự nhiên",
+    "bass": "Bass trầm làm nền",
+    "organ": "Organ cổ điển dày tiếng",
+}
+INSTRUMENT_OPTIONS = [
+    (k, k.capitalize(), _INST_DESC.get(k, "")) for k in INSTRUMENTS.keys()
+]
+
+MOOD_OPTIONS = [
+    ("thư giãn", "Thư giãn", "Nhẹ nhàng, êm dịu, dễ chịu"),
+    ("vui", "Vui tươi", "Sáng sủa, tích cực, giàu năng lượng"),
+    ("buồn", "Buồn / U sầu", "Trầm lắng, sâu lắng, cảm xúc"),
+    ("sôi động", "Sôi động", "Nhanh, bùng nổ, nhiều nhịp điệu"),
+    ("lãng mạn", "Lãng mạn", "Mềm mại, tình cảm"),
+    ("epic", "Epic / Hào hùng", "Hoành tráng, kịch tính"),
+    ("huyền bí", "Huyền bí", "Ma mị, lạ tai"),
+]
+
+KEY_OPTIONS = list(KEY_ROOTS.keys())
+SCALE_OPTIONS = list(SCALES.keys())
+
+STRUCTURE_OPTIONS = [
+    ("ballad", "Ballad", "intro → verse → chorus → bridge → outro"),
+    ("pop", "Pop", "intro → verse → chorus → verse → chorus"),
+    ("edm", "EDM", "intro → build → drop → break → drop"),
+    ("classical", "Classical", "intro → theme → variation → coda"),
+]
+
+
+# ============================================================================
+# PARSER
+# ============================================================================
+def build_parser() -> argparse.ArgumentParser:
+    """Tạo ArgumentParser cho AI Music Studio 18.0."""
+    parser = argparse.ArgumentParser(
+        prog="run.py",
+        description="AI Music Studio 18.0 - Modular Edition",
+    )
+
+    # Đầu vào / đầu ra
+    parser.add_argument("--idea", type=str, default=None,
+                        help="Mô tả ý tưởng âm nhạc")
+    parser.add_argument("--ckpt", type=str, default=None,
+                        help="Đường dẫn checkpoint .pt / .pt.gz")
+    parser.add_argument("--out-dir", type=str, default="./output",
+                        help="Thư mục lưu kết quả (mặc định: ./output)")
+    parser.add_argument("--soundfont", type=str, default=None,
+                        help="Đường dẫn file soundfont .sf2")
+
+    # Preset & sampling
+    parser.add_argument("--quality-preset", type=str, default=None,
+                        choices=list(QUALITY_PRESETS.keys()),
+                        help="Preset chất lượng sinh nhạc")
+    parser.add_argument("--temperature", type=float, default=None,
+                        help="Nhiệt độ sampling (mặc định theo preset/idea)")
+    parser.add_argument("--rep-penalty", type=float, default=None,
+                        help="Hệ số phạt lặp token")
+    parser.add_argument("--top-p", type=float, default=None,
+                        help="Nucleus sampling top-p")
+    parser.add_argument("--top-k", type=int, default=None,
+                        help="Top-k sampling")
+    parser.add_argument("--density", type=float, default=None,
+                        help="Mật độ nốt")
+    parser.add_argument("--bar-snap", action=argparse.BooleanOptionalAction,
+                        default=None, help="Căn nốt theo ô nhịp")
+    parser.add_argument("--max-leap", type=int, default=None,
+                        help="Bước nhảy quãng tối đa (bán cung)")
+
+    # Thông số nhạc lý
+    parser.add_argument("--instrument", type=str, default=None,
+                        choices=list(INSTRUMENTS.keys()),
+                        help="Nhạc cụ chính")
+    parser.add_argument("--mood", type=str, default=None,
+                        help="Cảm xúc bài nhạc")
+    parser.add_argument("--bpm", type=int, default=None,
+                        help="Nhịp độ BPM (60-200)")
+    parser.add_argument("--key", type=str, default=None,
+                        choices=KEY_OPTIONS, help="Tông (key)")
+    parser.add_argument("--scale", type=str, default=None,
+                        choices=SCALE_OPTIONS, help="Thang âm (scale)")
+    parser.add_argument("--structure", type=str, default=None,
+                        choices=[k for k, _, _ in STRUCTURE_OPTIONS],
+                        help="Cấu trúc bài hát")
+
+    # Cấu hình batch / output
+    parser.add_argument("--duration", type=float, default=30.0,
+                        help="Độ dài bài nhạc (giây, mặc định: 30)")
+    parser.add_argument("--batch", type=int, default=5,
+                        help="Số candidate sinh ra (mặc định: 5)")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="Seed ngẫu nhiên")
+    parser.add_argument("--mp3", action=argparse.BooleanOptionalAction,
+                        default=True, help="Xuất file MP3 (mặc định: bật)")
+    parser.add_argument("--keep-all", action="store_true",
+                        help="Giữ tất cả candidate")
+    parser.add_argument("--min-duration", type=float, default=5.0,
+                        help="Độ dài tối thiểu (giây)")
+    parser.add_argument("--min-bar-align", type=float, default=0.05,
+                        help="Ngưỡng căn ô nhịp tối thiểu")
+    parser.add_argument("--max-jump", type=float, default=0.5,
+                        help="Tỉ lệ nhảy quãng tối đa")
+
+    # Chế độ chạy
+    parser.add_argument("--fallback", action="store_true",
+                        help="Chạy chế độ thuần Python (không cần model/torch)")
+    parser.add_argument("--chat", action="store_true",
+                        help="Chế độ chat / đồng sáng tác tương tác")
+    parser.add_argument("--menu", action="store_true",
+                        help="Mở menu cấu hình tương tác")
+    parser.add_argument("--check", action="store_true",
+                        help="Kiểm tra thư viện & môi trường")
+
+    return parser
+
+
+# ============================================================================
+# ENVIRONMENT CHECK
+# ============================================================================
+def check_libraries():
+    """Kiểm tra thư viện Python, GPU, fluidsynth, ffmpeg và soundfont."""
+    ui.header("KIỂM TRA MÔI TRƯỜNG", "🔍", C.BRIGHT_CYAN)
+
+    rows = []
+    checks = [
+        ("torch", "PyTorch (chạy model neural)"),
+        ("numpy", "NumPy (xử lý số học)"),
+        ("miditok", "MidiTok (decode REMI)"),
+        ("mido", "Mido (tuỳ chọn đọc/ghi MIDI)"),
+        ("microai_music", "Module model MicroMusic"),
+    ]
+    for mod_name, desc in checks:
+        try:
+            mod = importlib.import_module(mod_name)
+            ver = getattr(mod, "__version__", "OK")
+            status = c("✅ OK", C.BRIGHT_GREEN)
+            detail = f"{ver} · {desc}"
+        except Exception:
+            status = c("❌ Thiếu", C.BRIGHT_RED)
+            detail = desc
+        rows.append([mod_name, status, detail])
+
+    for tool, desc in [
+        ("fluidsynth", "Tổng hợp MIDI → WAV"),
+        ("ffmpeg", "Chuyển WAV → MP3"),
+    ]:
+        found = shutil.which(tool)
+        status = c("✅ OK", C.BRIGHT_GREEN) if found else c("❌ Thiếu", C.BRIGHT_RED)
+        rows.append([tool, status, found or desc])
+
+    ui.table(["Thành phần", "Trạng thái", "Chi tiết"], rows,
+             col_widths=[16, 12, 48], color=C.CYAN)
+
+    print()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            ui.success(f"GPU CUDA: {torch.cuda.get_device_name(0)}")
+        else:
+            ui.info("Không có CUDA GPU — model sẽ chạy trên CPU.")
+    except Exception:
+        ui.warning("PyTorch chưa cài — chỉ dùng được chế độ FALLBACK (thuần Python).")
+
+    try:
+        from .mp3_converter import MP3Converter
+        sf = MP3Converter.find_soundfont()
+        if sf:
+            ui.success(f"Soundfont: {sf}")
+        else:
+            ui.warning("Chưa tìm thấy soundfont .sf2 (không thể xuất MP3).")
+    except Exception as e:
+        ui.warning(f"Không kiểm tra được soundfont: {e}")
+
+
+# ============================================================================
+# INTERACTIVE MENU
+# ============================================================================
 def interactive_menu(args):
     """Menu chỉnh sửa nhạc chuyên nghiệp (FIXED: có số candidate)."""
     ui.print_banner(short=True)
@@ -104,3 +346,202 @@ def interactive_menu(args):
         print(c("  ❌ Đã huỷ.", C.BRIGHT_RED))
         sys.exit(0)
     return args
+
+
+# ============================================================================
+# HELPERS & MAIN ENTRY POINT
+# ============================================================================
+def _build_spec(args):
+    """Tạo MusicSpec từ args (kết hợp IdeaParser + override người dùng)."""
+    from .spec import IdeaParser
+
+    idea = args.idea or "nhạc piano nhẹ nhàng thư giãn"
+    spec = IdeaParser.parse(idea)
+
+    if args.quality_preset and args.quality_preset in QUALITY_PRESETS:
+        preset = QUALITY_PRESETS[args.quality_preset]
+        spec.temperature = preset["temperature"]
+        spec.rep_penalty = preset["rep_penalty"]
+        spec.top_p = preset["top_p"]
+        spec.top_k = preset["top_k"]
+        spec.density = preset["density"]
+        spec.bar_snap = preset.get("bar_snap", False)
+        spec.max_leap = preset.get("max_leap", 12)
+
+    if args.instrument:
+        spec.instrument = args.instrument
+    if args.mood:
+        spec.mood = args.mood
+    if args.bpm is not None:
+        spec.bpm = int(args.bpm)
+    if args.key:
+        spec.key = args.key
+        spec.root_pitch = KEY_ROOTS.get(args.key, 60)
+    if args.scale:
+        spec.scale_type = args.scale
+    if args.structure:
+        spec.structure = args.structure
+        spec.sections = IdeaParser._sections_for(args.structure)
+    if args.duration is not None:
+        spec.duration_sec = float(args.duration)
+    if args.temperature is not None:
+        spec.temperature = float(args.temperature)
+    if args.rep_penalty is not None:
+        spec.rep_penalty = float(args.rep_penalty)
+    if args.top_p is not None:
+        spec.top_p = float(args.top_p)
+    if args.top_k is not None:
+        spec.top_k = int(args.top_k)
+    if args.density is not None:
+        spec.density = float(args.density)
+    if args.bar_snap is not None:
+        spec.bar_snap = bool(args.bar_snap)
+    if args.max_leap is not None:
+        spec.max_leap = int(args.max_leap)
+    return spec
+
+
+def _find_default_ckpt() -> Optional[str]:
+    """Tìm checkpoint .pt / .pt.gz mặc định trong thư mục dự án."""
+    root = Path(__file__).resolve().parent.parent
+    candidates = [
+        root / "best.pt",
+        root / "run" / "best.pt",
+        root / "music_best.pt",
+        Path.cwd() / "best.pt",
+    ]
+    for path in candidates:
+        if path.exists():
+            return str(path)
+    for pattern in ("*.pt", "*.pt.gz"):
+        found = sorted(root.glob(pattern))
+        if found:
+            return str(found[0])
+    return None
+
+
+def _load_model_bundle(args):
+    """Load model/tok/decoder nếu có; trả về None nếu cần fallback."""
+    if args.fallback:
+        return None
+
+    ckpt_path = args.ckpt or _find_default_ckpt()
+    if not ckpt_path or not Path(ckpt_path).exists():
+        ui.warning("Không tìm thấy checkpoint .pt → chuyển sang chế độ FALLBACK.")
+        return None
+
+    try:
+        import torch
+        import microai_music
+        from .remi_decoder import RemiDecoder
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        ui.info(f"Đang tải model từ {ckpt_path} ({device})...")
+        model, step, vocab_size, _ck = microai_music.load_ckpt(ckpt_path, device=device)
+        tok = microai_music.make_tokenizer()
+        if tok is None:
+            ui.warning("Thiếu miditok tokenizer → chuyển sang chế độ FALLBACK.")
+            return None
+        _pad_id, bos_id, eos_id = microai_music.sync_special_ids(tok)
+        decoder = RemiDecoder(tok)
+        ui.success(f"Đã tải model (step={step}, vocab={vocab_size}, device={device})")
+        return {
+            "model": model,
+            "tok": tok,
+            "decoder": decoder,
+            "bos_id": bos_id,
+            "eos_id": eos_id,
+            "device": device,
+        }
+    except Exception as e:
+        ui.warning(f"Không tải được model ({e}) → chuyển sang chế độ FALLBACK.")
+        return None
+
+
+def _run_generation(args, spec, bundle=None, plan=None):
+    """Chạy batch_generate_and_pick với model hoặc fallback."""
+    from .batch_generator import batch_generate_and_pick
+
+    use_fallback = args.fallback or (bundle is None)
+    return batch_generate_and_pick(
+        args,
+        model=bundle["model"] if bundle else None,
+        tok=bundle["tok"] if bundle else None,
+        decoder=bundle["decoder"] if bundle else None,
+        spec=spec,
+        bos_id=bundle["bos_id"] if bundle else None,
+        eos_id=bundle["eos_id"] if bundle else None,
+        device=bundle["device"] if bundle else None,
+        out_dir=Path(args.out_dir),
+        n_candidates=max(1, int(args.batch or 5)),
+        plan=plan,
+        min_duration=args.min_duration,
+        soundfont=args.soundfont,
+        min_bar_align=args.min_bar_align,
+        max_jump=args.max_jump,
+        keep_all=args.keep_all,
+        fallback=use_fallback,
+    )
+
+
+def _run_chat_mode(args):
+    """Chế độ chat / đồng sáng tác tương tác."""
+    from .cocreation import CoCreationSession
+    from .planner import CognitivePlanner
+    from .spell_corrector import VietnameseSpellCorrector
+
+    ui.header("CHAT MODE · ĐỒNG SÁNG TÁC", "💬", C.BRIGHT_MAGENTA)
+    ui.info("Nhập ý tưởng âm nhạc để sinh bài, hoặc gõ 'q' để thoát.")
+
+    corrector = VietnameseSpellCorrector()
+    bundle = _load_model_bundle(args)
+
+    while True:
+        print()
+        idea = ui.prompt("Ý tưởng của bạn (hoặc 'q' để thoát)",
+                         args.idea or "nhạc piano nhẹ nhàng thư giãn")
+        if idea.strip().lower() in ("q", "quit", "exit", "thoat", "thoát"):
+            print(c("  👋 Tạm biệt!", C.BRIGHT_CYAN))
+            break
+
+        args.idea = corrector.correct(idea) if hasattr(corrector, "correct") else idea
+        spec = _build_spec(args)
+        plan = CognitivePlanner.think(spec.idea, spec)
+
+        session = CoCreationSession(plan, spec, corrector)
+        if not session.run():
+            continue
+
+        _run_generation(args, spec, bundle=bundle, plan=plan)
+
+        if not ui.confirm("Sáng tác thêm bài khác?", default=True):
+            break
+
+
+def main(argv=None):
+    """Điểm vào CLI chính."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.check:
+        check_libraries()
+        return 0
+
+    if args.chat:
+        _run_chat_mode(args)
+        return 0
+
+    if args.menu:
+        args = interactive_menu(args)
+
+    if not args.idea and args.fallback:
+        args.idea = ui.prompt("Mô tả ý tưởng của bạn", "nhạc piano nhẹ nhàng thư giãn")
+
+    spec = _build_spec(args)
+    bundle = _load_model_bundle(args)
+    result = _run_generation(args, spec, bundle=bundle)
+    return 0 if result else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
