@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__version__ = "18.0.0"
+__version__ = "20.0.0"
 
 # tên public -> module chứa nó
 _EXPORTS = {
@@ -72,6 +72,28 @@ _EXPORTS = {
     "Composer": "composer",
     "write_midi_from_notes": "midi_writer",
     "batch_generate_and_pick": "batch_generator",
+    # v19.0 / v20.0
+    "ConditioningBuilder": "conditioning",
+    "MusicTheoryGraph": "theory_graph",
+    "ChordGuidedDecoder": "theory_graph",
+    "MotifVariations": "theory_graph",
+    "VirtualStyleLoRA": "mobile_runtime",
+    "CheckpointQuantizer": "mobile_runtime",
+    "ModelHealthCheck": "mobile_runtime",
+    "SafeModeGuard": "mobile_runtime",
+    "MotifMemoryStore": "memory_store",
+    "SessionStore": "memory_store",
+    "DeltaSyncManifest": "memory_store",
+    "DashboardStore": "memory_store",
+    "TwoStageGenerator": "v20_pipeline",
+    "ChunkedStateCarry": "v20_pipeline",
+    "AdaptiveContextTemperature": "v20_pipeline",
+    "NaturalLanguageSteering": "v20_pipeline",
+    "LocalizedCriticRepair": "v20_pipeline",
+    "SectionAwarePrompter": "v20_pipeline",
+    "SelfPlaySelector": "v20_pipeline",
+    "CurriculumConfig": "v20_pipeline",
+    "quick_mobile_menu": "v20_pipeline",
 }
 
 __all__ = sorted(_EXPORTS)

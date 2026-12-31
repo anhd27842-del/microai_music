@@ -176,6 +176,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true",
                         help="Kiểm tra thư viện & môi trường")
 
+    # Tính năng v20.0 (Mobile-first)
+    parser.add_argument("--chords", type=str, default=None,
+                        help="Vòng hợp âm guided decoding (vd: C-Am-F-G)")
+    parser.add_argument("--style", type=str, default=None,
+                        help="Phong cách Virtual Style LoRA (lofi, epic, sad_piano, edm, jazz)")
+    parser.add_argument("--steering", type=str, default=None,
+                        help="Điều hướng ngôn ngữ tự nhiên (vd: 'buồn hơn, thêm trống nhẹ')")
+    parser.add_argument("--safe-mode", action="store_true",
+                        help="Ép bật Safe Mode cho điện thoại yếu")
+    parser.add_argument("--self-play", action="store_true",
+                        help="Chạy self-play 3 bản ngắn để chọn seed tốt nhất")
+    parser.add_argument("--session-save", type=str, default=None,
+                        help="Lưu phiên sáng tác với ID chỉ định")
+    parser.add_argument("--session-load", type=str, default=None,
+                        help="Mở lại phiên sáng tác đã lưu")
+    parser.add_argument("--dashboard", action="store_true",
+                        help="Hiển thị bảng thống kê SQLite cục bộ")
+    parser.add_argument("--mobile-ui", action="store_true",
+                        help="Mở giao diện Quick Studio tối giản 1 màn hình")
+    parser.add_argument("--quantize-int8", type=str, default=None,
+                        help="Nén file checkpoint .pt sang int8 cho điện thoại")
+
     return parser
 
 
@@ -520,6 +542,8 @@ def _run_chat_mode(args):
 
 def main(argv=None):
     """Điểm vào CLI chính."""
+    import time
+
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -527,19 +551,106 @@ def main(argv=None):
         check_libraries()
         return 0
 
+    if args.dashboard:
+        from .memory_store import DashboardStore
+        DashboardStore().render()
+        return 0
+
+    if args.quantize_int8:
+        from .mobile_runtime import CheckpointQuantizer
+        info = CheckpointQuantizer.quantize_to_int8(args.quantize_int8)
+        ui.success(
+            f"Đã nén int8: {info['dst']} "
+            f"({info['size_before_mb']}MB → {info['size_after_mb']}MB, "
+            f"tiết kiệm {info['saved_pct']}%)"
+        )
+        return 0
+
     if args.chat:
         _run_chat_mode(args)
         return 0
 
-    if args.menu:
+    if args.mobile_ui:
+        from .v20_pipeline import quick_mobile_menu
+        args = quick_mobile_menu(args)
+    elif args.menu:
         args = interactive_menu(args)
+
+    if args.session_load:
+        from .memory_store import SessionStore
+        sess = SessionStore().load(args.session_load)
+        args.idea = args.idea or sess.get("idea")
+        if args.seed is None:
+            args.seed = sess.get("seed")
+        ui.info(f"Đã tải phiên: {sess.get('session_id')} ({sess.get('idea')})")
 
     if not args.idea and args.fallback:
         args.idea = ui.prompt("Mô tả ý tưởng của bạn", "nhạc piano nhẹ nhàng thư giãn")
 
     spec = _build_spec(args)
+    if args.seed is not None:
+        spec.seed = int(args.seed)
+
+    # Virtual Style LoRA (#2)
+    if args.style:
+        from .mobile_runtime import VirtualStyleLoRA
+        VirtualStyleLoRA(args.style).apply_to_spec(spec)
+        ui.info(f"Đã áp dụng Virtual Style LoRA: '{args.style}'")
+
+    # Natural-language steering (#7)
+    if args.steering:
+        from .v20_pipeline import NaturalLanguageSteering
+        changes = NaturalLanguageSteering.parse_and_apply(args.steering, spec)
+        if changes:
+            ui.info("Điều hướng: " + ", ".join(changes))
+
+    # Safe Mode (#19)
+    from .mobile_runtime import SafeModeGuard
+    dev_status = SafeModeGuard.apply(args, spec=spec, force=args.safe_mode)
+    if dev_status.safe_mode:
+        ui.warning("Safe Mode bật: " + "; ".join(dev_status.reasons))
+
+    # Self-Play (#11)
+    if args.self_play:
+        from .v20_pipeline import SelfPlaySelector
+        sp = SelfPlaySelector.pick_best_seed(
+            spec, n_trials=3, preview_sec=12.0,
+            chord_progression=args.chords or "C-Am-F-G",
+        )
+        spec.seed = sp["best"]["seed"]
+        ui.success(f"Self-play chọn seed={spec.seed} (score={sp['best']['score']}/100)")
+
     bundle = _load_model_bundle(args)
+    t0 = time.time()
     result = _run_generation(args, spec, bundle=bundle)
+    elapsed = time.time() - t0
+
+    if result:
+        # Lưu dashboard SQLite (#18)
+        try:
+            from .memory_store import DashboardStore
+            best_score = result.get("best_score", {})
+            DashboardStore().record(
+                idea=spec.idea,
+                score=best_score.get("total", 0.0),
+                duration_sec=best_score.get("metrics", {}).get("duration_sec", spec.duration_sec),
+                elapsed_sec=elapsed,
+                midi_path=result.get("best_midi", ""),
+                verdict=best_score.get("verdict", "PASS"),
+                seed=getattr(spec, "seed", 42),
+            )
+        except Exception:
+            pass
+
+        # Lưu phiên sáng tác (#12)
+        if args.session_save:
+            from .memory_store import SessionStore
+            p = SessionStore().save(
+                args.session_save, idea=spec.idea, spec=spec,
+                seed=getattr(spec, "seed", 42), result=result,
+            )
+            ui.success(f"Đã lưu phiên sáng tác: {p}")
+
     return 0 if result else 1
 
 
