@@ -9,7 +9,7 @@ class AutoTuner:
             "rock": 0.92, "sôi động": 0.92, "jazz": 0.98, "blues": 0.95,
             "cổ điển": 0.85, "vui": 0.90, "lãng mạn": 0.88, "chill": 0.88,
             "buồn": 0.85, "mưa": 0.85, "đêm": 0.85, "thư giãn": 0.86,
-            "nhẹ nhàng": 0.86,
+            "nhẹ nhàng": 0.86, "huyền bí": 0.95,
         }.get(spec.mood, 0.90)
 
         loss_boost = extra_rep = 0.0
@@ -20,6 +20,8 @@ class AutoTuner:
                 loss_boost, extra_rep = +0.08, +0.05
             elif model_best_loss < 0.20:
                 loss_boost, extra_rep = +0.04, +0.03
+            elif model_best_loss > 0.40:
+                loss_boost, extra_rep = -0.10, -0.05  # Giảm sáng tạo, bám sát thang âm
 
         plan_boost = plan_rep = 0.0
         if plan:

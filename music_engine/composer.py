@@ -50,9 +50,20 @@ class Composer:
         self._fallback_chunks = 0
         self._model_healthy = True
 
+        # v19.0: Conditioning prompt & scale logits processor
+        self._logits_processors = []
+        if spec.use_scale_constraint:
+            try:
+                from .conditioning import ConditioningBuilder
+                proc = ConditioningBuilder.build_scale_processor(spec, tok=tok, decoder=decoder)
+                self._logits_processors.append(proc)
+            except Exception:
+                if self.scale_mask is not None:
+                    self._logits_processors.append(self.scale_mask.make_processor())
+
     # ------------------------------------------------------------------
     def _gen_chunk(self, idx, temp, chunk_size, rep_mult=1.0, past_kv=None):
-        """Generate với lower temperature + rep cao hơn."""
+        """Generate với lower temperature + rep cao hơn + scale mask + KV-cache."""
         rep = self.spec.rep_penalty * rep_mult
 
         # FIX 18.5: temperature thấp hơn để tránh collapse
@@ -64,18 +75,25 @@ class Composer:
             top_p=min(self.spec.top_p, 0.9),   # cap top_p
             top_k=min(self.spec.top_k, 40),    # cap top_k
             rep_penalty=rep,
-            banned_tokens=[self.eos_id],
+            banned_tokens=[0, self.eos_id, 3],
             stop_tokens=[self.eos_id],
+            logits_processor=self._logits_processors or None,
             past_kv=past_kv,
+            use_kv_cache=True,
         )
         try:
             return self.model.generate(idx, **kwargs)
         except TypeError:
-            kwargs.pop("past_kv", None)
-            return self.model.generate(idx, **kwargs)
+            kwargs.pop("use_kv_cache", None)
+            try:
+                return self.model.generate(idx, **kwargs)
+            except TypeError:
+                kwargs.pop("past_kv", None)
+                kwargs.pop("logits_processor", None)
+                return self.model.generate(idx, **kwargs)
         except Exception as e:
             print(f"     ⚠️ generate lỗi: {e}")
-            return torch.tensor([[]], device=self.device, dtype=torch.long)
+            return [], past_kv
 
     # ------------------------------------------------------------------
     def _real_duration_beats(self, tokens):
@@ -160,8 +178,8 @@ class Composer:
             if sec_name in SECTION_TOKENS:
                 header.append(SECTION_TOKENS[sec_name])
             header.append(self._bar_id)
-            # Thêm pitch mồi để model biết bắt đầu
-            header.append(self._pitch_start + 60)  # C4
+            # Thêm pitch mồi để model biết bắt đầu (C4 = MIDI 60 → offset 60-21)
+            header.append(self._pitch_start + (60 - 21))  # C4
             header.append(self._dur_start + 4)
             return header
         except Exception:
@@ -172,11 +190,15 @@ class Composer:
         spec = self.spec
         all_tokens = []
 
-        # FIX 18.5: prompt mồi tốt hơn
-        init = [
-            self.bos_id,
+        # v19.0: prompt có điều kiện [BOS, MOOD, KEY, BPM, STRUCT, INST] + bar/pitch mồi
+        try:
+            from .conditioning import ConditioningBuilder
+            cond_prompt = ConditioningBuilder.build_prompt(spec, bos_id=self.bos_id)
+        except Exception:
+            cond_prompt = [self.bos_id]
+        init = cond_prompt + [
             self._bar_id,
-            self._pitch_start + 60,    # C4
+            self._pitch_start + (60 - 21),    # C4
             self._dur_start + 4,
         ]
         current_idx = torch.tensor([init], device=self.device, dtype=torch.long)

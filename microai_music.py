@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
-microai_music.py v7.1 - Adaptive Stable Training + Reset-Best Edition
-Nâng cấp từ v7.0:
-  + Cờ --reset-best / --reset-best-val / --auto-reset-best-on-slim
-    → khi resume từ slim (mất optimizer) tự reset best_val về inf,
-      tránh bị kẹt ở best_val cũ (vd 0.7979) làm _best.pt không cập nhật.
-  + Giữ nguyên toàn bộ v7.0: LR adaptive, label smoothing,
+microai_music.py v8.0 - Fused AdamW, fp16-safe RMSNorm & Fast KV-Cache Edition
+Nâng cấp từ v7.1:
+  + RMSNorm tính bằng fp32 với eps=1e-5 (ổn định khi train/infer fp16)
+  + generate() dùng pre-allocated buffer + vectorized rep_penalty + use_kv_cache
+  + Fused AdamW trên CUDA (fallback AdamW thường trên CPU) + --ema-update-every
+  + ReplayDataset hỗ trợ seed riêng để tái tạo kết quả (reproducible)
+  + SignalState thread-safe tránh lỗi kép khi Ctrl+C
+  + tokens_to_midi lọc conditioning tokens (>= 8192) sửa lỗi duration 0.0s
+  + Giữ nguyên toàn bộ v7.1: reset-best, LR adaptive, label smoothing,
     EMA, spike guard, atomic save, auto-gz, Drive backup.
 """
-import argparse, json, math, os, struct, sys, time, signal, random, copy, gzip, shutil
+import argparse, json, math, os, struct, sys, time, signal, random, copy, gzip, shutil, threading
 from pathlib import Path
 from typing import List, Optional, Dict, Tuple
 from collections import deque
@@ -128,20 +131,29 @@ def load_ckpt(args, device: str = "cpu", use_ema: Optional[bool] = None):
 
 
 def tokens_to_midi(tokens, tok, out_path: str) -> float:
-    valid_tokens = [int(t) for t in tokens if t not in [0, 2, 3] and 0 <= t < DEFAULT_VOCAB_SIZE]
-    if not valid_tokens: return 0.0
+    # Lọc bỏ special tokens (0..3) và conditioning tokens (>=8192)
+    valid_tokens = [
+        int(t) for t in tokens
+        if t not in (0, 2, 3) and 4 <= int(t) < 8192
+    ]
+    if len(valid_tokens) < 10:
+        return 0.0
     if tok is not None:
         try:
             score = tok.decode(TokSequence(ids=valid_tokens))
             if hasattr(score, "tracks") and len(score.tracks) > 0:
                 master = score.tracks[0]
-                for track in score.tracks[1:]: master.notes.extend(track.notes)
+                for track in score.tracks[1:]:
+                    master.notes.extend(track.notes)
                 score.tracks = [master]
             duration = score.end()
-            if duration < 1.0: return 0.0
+            if duration < 1.0:
+                print(f"⚠️ Duration quá ngắn ({duration:.3f}s) — bỏ qua")
+                return 0.0
             score.dump_midi(out_path)
             return duration
-        except Exception: pass
+        except Exception as e:
+            print(f"⚠️ Lỗi decode MIDI: {e}")
     return 0.0
 
 
@@ -167,11 +179,13 @@ def jsonl_to_bin(jsonl_path: str, out_bin: str, seq_len: int, vocab_size: int) -
 # MODEL ARCHITECTURE
 # ============================================================================
 class RMSNorm(nn.Module):
-    def __init__(self, dim, eps=1e-6):
+    def __init__(self, dim, eps=1e-5):
         super().__init__()
         self.eps, self.scale = eps, nn.Parameter(torch.ones(dim))
     def forward(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.scale
+        x_f = x.float()
+        rms = torch.rsqrt(x_f.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (x_f * rms * self.scale.float()).to(x.dtype)
 
 
 class RoPE(nn.Module):
@@ -320,41 +334,76 @@ class MicroMusic(nn.Module):
     @torch.no_grad()
     def generate(self, idx, max_new_tokens, temperature=1.0, top_p=0.95, top_k=50,
                  rep_penalty=1.05, banned_tokens=None, stop_tokens=None,
-                 logits_processor=None, past_kv=None):
+                 logits_processor=None, past_kv=None, use_kv_cache=True):
         self.eval()
-        generated, recent = [], []
+        device = idx.device
+        generated = []
+        recent = deque(maxlen=32)
+
+        # Pre-allocate output buffer để tránh torch.cat mỗi bước
+        init_len = idx.size(1)
+        idx_buf = torch.empty((idx.size(0), init_len + max_new_tokens),
+                              dtype=torch.long, device=device)
+        idx_buf[:, :init_len] = idx
+        cur_len = init_len
+
         for step in range(max_new_tokens):
-            idx_in = idx[:, -1:] if past_kv is not None else idx[:, -self.max_len:]
-            logits, _, new_kvs = self(idx_in, past_kv=past_kv, use_cache=True)
-            past_kv = new_kvs
-            logits = logits[:, -1, :] / max(temperature, 1e-5)
-            if banned_tokens is not None:
+            if use_kv_cache and past_kv is not None:
+                inp = idx_buf[:, cur_len - 1:cur_len]
+            else:
+                inp = idx_buf[:, max(0, cur_len - self.max_len):cur_len]
+
+            logits, _, new_kvs = self(
+                inp, past_kv=past_kv if use_kv_cache else None, use_cache=use_kv_cache
+            )
+            if use_kv_cache:
+                past_kv = new_kvs
+
+            logits = logits[:, -1, :].float() / max(temperature, 1e-5)
+
+            if banned_tokens:
                 for b_tok in banned_tokens:
                     if 0 <= b_tok < logits.size(-1):
-                        logits[0, b_tok] = -float("inf")
+                        logits[:, b_tok] = -float("inf")
+
             if rep_penalty != 1.0 and recent:
-                for t in set(recent):
-                    if 0 <= t < logits.size(-1):
-                        logits[0, t] = (logits[0, t] / rep_penalty if logits[0, t] > 0
-                                        else logits[0, t] * rep_penalty)
-            if logits_processor is not None:
+                recent_unique = list(set(recent))
+                recent_t = torch.tensor(recent_unique, dtype=torch.long, device=device)
+                valid_mask = (recent_t >= 0) & (recent_t < logits.size(-1))
+                recent_t = recent_t[valid_mask]
+                if recent_t.numel() > 0:
+                    vals = logits[:, recent_t]
+                    logits[:, recent_t] = torch.where(
+                        vals > 0, vals / rep_penalty, vals * rep_penalty
+                    )
+
+            if logits_processor:
                 for proc in logits_processor:
-                    logits = proc(idx_in, logits)
+                    logits = proc(inp, logits)
+
             if top_k > 0:
                 v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                 logits[logits < v[:, [-1]]] = -float("inf")
             if 0 < top_p < 1:
                 sl, si = torch.sort(logits, descending=True)
-                cp = torch.cumsum(F.softmax(sl, -1), -1)
-                sl[cp - F.softmax(sl, -1) >= top_p] = -float("inf")
+                probs = F.softmax(sl, -1)
+                cp = torch.cumsum(probs, -1)
+                sl[(cp - probs) >= top_p] = -float("inf")
                 logits = sl.scatter(1, si, sl)
-            if torch.isinf(logits).all(): logits = torch.ones_like(logits)
+
+            if torch.isinf(logits).all() or torch.isnan(logits).any():
+                logits = torch.ones_like(logits)
+
             probs = F.softmax(logits, -1)
-            tok = torch.multinomial(probs, 1).item()
-            generated.append(tok); recent.append(tok)
-            if len(recent) > 32: recent.pop(0)
-            idx = torch.cat([idx, torch.tensor([[tok]], device=idx.device)], dim=1)
-            if stop_tokens and tok in stop_tokens and step >= max_new_tokens * 0.8: break
+            tok = torch.multinomial(probs, 1)
+
+            idx_buf[:, cur_len] = tok.squeeze(-1)
+            cur_len += 1
+            tok_id = tok[0, 0].item()
+            generated.append(tok_id)
+            recent.append(tok_id)
+            if stop_tokens and tok_id in stop_tokens and step >= max_new_tokens * 0.8:
+                break
         return generated, past_kv
 
 
@@ -389,13 +438,15 @@ class TokenBinDataset(Dataset):
 
 
 class ReplayDataset(Dataset):
-    def __init__(self, new_ds, replay_ds, replay_ratio=0.25):
+    def __init__(self, new_ds, replay_ds, replay_ratio=0.25, seed=42):
         self.new_ds = new_ds; self.replay_ds = replay_ds; self.replay_ratio = replay_ratio
         self.len_new = len(new_ds); self.len_replay = len(replay_ds) if replay_ds else 0
+        self.seed = seed
+        self._rng = random.Random(seed)
     def __len__(self): return self.len_new
     def __getitem__(self, idx):
-        if self.replay_ds is not None and self.len_replay > 0 and random.random() < self.replay_ratio:
-            return self.replay_ds[random.randint(0, self.len_replay - 1)]
+        if self.replay_ds is not None and self.len_replay > 0 and self._rng.random() < self.replay_ratio:
+            return self.replay_ds[self._rng.randint(0, self.len_replay - 1)]
         return self.new_ds[idx]
 
 
@@ -662,23 +713,46 @@ class PitchContourSimilarity:
 
 
 # ============================================================================
-# SIGNAL HANDLER
+# SIGNAL HANDLER (thread-safe)
 # ============================================================================
-interrupted = False
-_signal_handled = False
+class SignalState:
+    def __init__(self):
+        self.interrupted = False
+        self._lock = threading.Lock()
+        self._handled = False
+
+    def reset(self):
+        with self._lock:
+            self.interrupted = False
+            self._handled = False
+
+    def set(self) -> bool:
+        with self._lock:
+            if self._handled:
+                return False
+            self._handled = True
+            self.interrupted = True
+            return True
+
+    def trigger_stop(self):
+        with self._lock:
+            self.interrupted = True
+
+
+SIG = SignalState()
+
 
 class TrainingInterrupted(Exception):
     pass
 
+
 def signal_handler(sig, frame):
-    global interrupted, _signal_handled
-    if _signal_handled:
+    if not SIG.set():
         print("\n⚠️ Đã nhận lệnh dừng rồi! Đang hoàn tất lưu — đừng nhấn Ctrl+C nữa...")
         return
-    _signal_handled = True
-    interrupted = True
     print("\n⚠️ DỪNG! Đang lưu checkpoint an toàn (đợi 5–10 giây, đừng nhấn Ctrl+C nữa)...")
     raise TrainingInterrupted()
+
 
 signal.signal(signal.SIGINT, signal_handler)
 
@@ -737,9 +811,7 @@ class AdaptiveLRScheduler:
 # TRAIN (v7.1)
 # ============================================================================
 def do_train(args):
-    global interrupted, _signal_handled
-    interrupted = False
-    _signal_handled = False
+    SIG.reset()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda":
@@ -855,6 +927,12 @@ def do_train(args):
     ]
     if HAS_BNB and device == "cuda":
         opt = bnb.optim.AdamW8bit(param_groups, lr=args.lr)
+    elif device == "cuda":
+        try:
+            opt = torch.optim.AdamW(param_groups, lr=args.lr, fused=True)
+            print("⚡ Đã bật Fused AdamW (CUDA)")
+        except Exception:
+            opt = torch.optim.AdamW(param_groups, lr=args.lr)
     else:
         opt = torch.optim.AdamW(param_groups, lr=args.lr)
     if resume_from_ckpt and "optimizer" in ck_prev:
@@ -965,9 +1043,9 @@ def do_train(args):
     opt.zero_grad(set_to_none=True)
 
     try:
-        while step < args.steps and not interrupted:
+        while step < args.steps and not SIG.interrupted:
             for bx, by in loader:
-                if step >= args.steps or interrupted: break
+                if step >= args.steps or SIG.interrupted: break
                 bx = bx.to(device, non_blocking=True); by = by.to(device, non_blocking=True)
                 bw = loss_weights_tensor[by.clamp(min=0)]; bw[by == -100] = 0.0
 
@@ -1016,10 +1094,12 @@ def do_train(args):
                     step += 1
                     scheduler.step(step)
 
-                    if ema_model is not None:
+                    ema_every = max(1, int(getattr(args, "ema_update_every", 1)))
+                    if ema_model is not None and step % ema_every == 0:
                         with torch.no_grad():
+                            d = args.ema_decay
                             for ema_p, p in zip(ema_model.parameters(), model.parameters()):
-                                ema_p.mul_(args.ema_decay).add_(p, alpha=1 - args.ema_decay)
+                                ema_p.mul_(d).add_(p, alpha=1 - d)
 
                     current_loss = loss_val_raw
                     if ema_loss_ema is None:
@@ -1125,7 +1205,7 @@ def do_train(args):
                             if args.early_stop_patience > 0 and bad_val_evals >= args.early_stop_patience:
                                 print(f"🛑 Early stopping: val không cải thiện {bad_val_evals} lần "
                                       f"(best={best_val:.4f})")
-                                interrupted = True
+                                SIG.trigger_stop()
                                 model.train()
                                 break
 
@@ -1141,7 +1221,7 @@ def do_train(args):
                                           is_best=False, val_loss=last_val, ema_sd=ema_sd_cpu,
                                           step_ckpt=False, best_val=best_val,
                                           use_ema_for_eval=use_ema_for_eval)
-                            interrupted = True; break
+                            SIG.trigger_stop(); break
 
     except TrainingInterrupted:
         print("\n🛑 TrainingInterrupted — thoát vòng lặp train.")
@@ -1245,6 +1325,8 @@ if __name__ == "__main__":
     p.add_argument("--ff-mult", type=float, default=3.5)
     p.add_argument("--num-workers", type=int, default=4)
     p.add_argument("--ema-decay", type=float, default=0.999)
+    p.add_argument("--ema-update-every", type=int, default=1,
+                   help="Cập nhật EMA mỗi N bước optimizer (mặc định: 1)")
     p.add_argument("--val-ratio", type=float, default=0.05)
     p.add_argument("--val-every", type=int, default=500)
     p.add_argument("--grad-ckpt", action="store_true")

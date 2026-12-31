@@ -49,15 +49,19 @@ def batch_generate_and_pick(args, model=None, tok=None, decoder=None,
 
     candidates: List[Dict[str, Any]] = []
     original_duration = spec.duration_sec if spec else 30.0
+    base_seed = getattr(spec, "seed", None) if spec else None
+    if base_seed is None:
+        base_seed = 42
 
     for i in range(n_candidates):
-        seed_val = random.randint(0, 2**31 - 1)
+        seed_val = int(base_seed) + i * 1000
         midi_path = batch_dir / "mid" / f"cand_{i:02d}_seed{seed_val}.mid"
 
         print()
         ui.subheader(f"🎲 Candidate {i+1}/{n_candidates}  ·  seed={seed_val}")
 
         if spec:
+            spec.seed = seed_val
             spec.duration_sec = original_duration
 
         try:
@@ -187,9 +191,10 @@ def batch_generate_and_pick(args, model=None, tok=None, decoder=None,
         color=C.BRIGHT_CYAN,
     )
 
+    best_total = best["score"].get("total", 0.0)
     print()
     ui.box("🏆 BẢN TỐT NHẤT", [
-        f"{c('Score', C.CYAN)}: {c(f'{best['score'].get('total', 0):.1f}/100', C.BRIGHT_GREEN, C.BOLD)}",
+        f"{c('Score', C.CYAN)}: {c(f'{best_total:.1f}/100', C.BRIGHT_GREEN, C.BOLD)}",
         f"{c('MIDI', C.CYAN)}: {best_mid}",
         f"{c('MP3', C.CYAN)}: {best_mp3 if mp3_ok else '(không có)'}",
     ], color=C.BRIGHT_GREEN)

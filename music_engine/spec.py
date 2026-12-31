@@ -38,6 +38,7 @@ class MusicSpec:
     duration_sec: float = 30.0
     bar_snap: bool = False
     max_leap: int = 12
+    seed: int = 42
 
 
 class IdeaParser:
