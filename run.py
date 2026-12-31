@@ -6,6 +6,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 
 def main():
+    if len(sys.argv) > 1:
+        from music_engine import cli as cli_mod
+        cli_mod.main(sys.argv[1:])
+        return
+
     from music_engine import ui
     from music_engine.ui import Menu, C, c
 
@@ -87,13 +92,17 @@ def main():
 
 def _args_to_argv(args) -> list[str]:
     """Chuyển Namespace → list argv để gọi lại main()."""
+    negatable = {"mp3", "bar_snap"}
     out = []
     for k, v in vars(args).items():
-        if v is None or v is False:
+        if v is None:
             continue
         flag = "--" + k.replace("_", "-")
-        if v is True:
-            out.append(flag)
+        if isinstance(v, bool):
+            if v:
+                out.append(flag)
+            elif k in negatable:
+                out.append("--no-" + k.replace("_", "-"))
         else:
             out.extend([flag, str(v)])
     return out
