@@ -38,6 +38,7 @@ class SectionSpan:
     dynamic: float
     motif: str = "A"
     variation: int = 0
+    beats_per_bar: float = 4.0
 
     @property
     def length_beats(self) -> float:
@@ -45,7 +46,7 @@ class SectionSpan:
 
     @property
     def start_bar(self) -> int:
-        return int(round(self.start_beat / 4.0))
+        return int(round(self.start_beat / max(1.0, self.beats_per_bar)))
 
     def contains(self, beat: float) -> bool:
         return self.start_beat - 1e-6 <= beat < self.end_beat - 1e-6
@@ -144,7 +145,7 @@ class StructureEngine:
             span = SectionSpan(name=name, index=i, occurrence=occ,
                                start_beat=cursor, end_beat=cursor + nb * bpb,
                                bars=nb, energy=energy, dynamic=dyn,
-                               motif=motif, variation=var)
+                               motif=motif, variation=var, beats_per_bar=bpb)
             plan.spans.append(span)
             cursor += nb * bpb
         plan.total_beats = cursor

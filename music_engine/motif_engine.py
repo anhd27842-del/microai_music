@@ -47,8 +47,9 @@ class MotifEngine:
                 out.append((t, nd, sp(root + off), 100))
                 t += nd
         elif ttype == "sequence":
+            half = max(1, len(motif) // 2)
             for i, (off, dur) in enumerate(motif):
-                out.append((t, dur, sp(root + off + (i // len(motif)) * 2), 100))
+                out.append((t, dur, sp(root + off + (i // half) * 2), 100))
                 t += dur
         else:
             for off, dur in motif:

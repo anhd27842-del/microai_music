@@ -1,5 +1,21 @@
 """SelfCritic - đánh giá từng section sau khi sinh."""
-from microai_music import PitchContourSimilarity
+try:
+    from microai_music import PitchContourSimilarity
+except Exception:
+    class PitchContourSimilarity:  # type: ignore[no-redef]
+        @staticmethod
+        def compute(notes, window=16):
+            ordered = sorted(notes, key=lambda n: n[0])
+            out = []
+            for i in range(1, min(window, len(ordered))):
+                d = ordered[i][2] - ordered[i - 1][2]
+                out.append(1 if d > 0 else (-1 if d < 0 else 0))
+            return out
+
+        @staticmethod
+        def similarity(a, b):
+            m = min(len(a), len(b))
+            return (sum(1 for i in range(m) if a[i] == b[i]) / m) if m else 0.0
 
 
 class SelfCritic:

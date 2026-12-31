@@ -17,7 +17,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import theory as T
 from .constants import GM_DRUMS, INSTRUMENTS, SECTION_TEXTURE
+from .groove_library import GrooveLibrary
 from .midi_io import Track
+from .mix_assistant import MixAssistant
+from .motif_dna import MotifDNA
 from .rhythm_engine import RhythmEngine
 from .theory import Note
 
@@ -36,12 +39,21 @@ class Arranger:
         energy = float(getattr(spec, "energy", 0.5))
         style = getattr(spec, "structure", "pop")
         inst = getattr(spec, "instrument", "piano")
+        groove_name = GrooveLibrary.auto_pick(spec)
+        groove_cfg = GrooveLibrary.get(groove_name)
+        effective_swing = max(float(getattr(spec, "swing", 0.0) or 0.0),
+                              float(groove_cfg.get("swing", 0.0)))
         spans = structure.spans
         tracks: List[Track] = []
+
+        # Trích xuất DNA chủ đề để giữ tính thống nhất khi phối/biến tấu
+        motif_dna = MotifDNA.extract(melody) if melody else None
 
         # ---- 1. Giai điệu chính ----
         mel = Track("Melody", INSTRUMENTS.get(inst, 0), 0)
         mel.notes = list(melody)
+        # Transition Polish: thêm pickup note dẫn vào section mạnh (chorus/drop)
+        mel.notes = cls._add_pickup_notes(mel.notes, harmony, structure, bpb)
         tracks.append(mel)
 
         # ---- 2. Bè đối ----
@@ -49,17 +61,37 @@ class Arranger:
             ct = Track("Counter", cls._counter_program(inst), 1)
             ct.notes = list(counter)
             tracks.append(ct)
+        elif motif_dna and motif_dna.length >= 4 and getattr(spec, "use_counter_melody", True):
+            # Tự sinh bè đối nhẹ từ MotifDNA ở đoạn chorus/bridge nếu chưa có counter
+            dna_counter: List[Note] = []
+            for span in spans:
+                if span.name in ("chorus", "bridge", "variation"):
+                    dna_counter.extend(motif_dna.variations_for_section(
+                        span.name,
+                        start_beat=span.start_beat,
+                        root_pitch=motif_dna.root_pitch - 12,
+                        max_beats=span.length_beats,
+                        occurrence=span.occurrence,
+                    ))
+            if dna_counter:
+                ct = Track("Counter", cls._counter_program(inst), 1)
+                ct.notes = [(s, d, p, max(36, int(v * 0.72))) for (s, d, p, v) in dna_counter]
+                tracks.append(ct)
 
-        # ---- 3. Đệm hợp âm ----
+        # ---- 3. Đệm hợp âm (theo GrooveLibrary) ----
         comp = Track("Comp", COMP_PROGRAM.get(inst, 0), 2)
-        comp.notes = cls._comp_notes(harmony, spans, bpb, energy, style)
+        comp.notes = cls._comp_notes(harmony, spans, bpb, energy, style, groove_name=groove_name)
         if getattr(spec, "use_midi_cc", True) and inst in ("piano", "epiano", "organ"):
             comp.cc = cls._sustain_cc(harmony, bpb)
         tracks.append(comp)
 
-        # ---- 4. Bass ----
+        # ---- 4. Bass (ưu tiên harmony.bass, phủ groove khi energy cao/explicit groove) ----
         bass = Track("Bass", INSTRUMENTS.get("bass", 32), 3)
-        bass.notes = list(harmony.bass)
+        explicit_groove = bool((getattr(spec, "groove", "") or "").strip())
+        if (explicit_groove or energy >= 0.65) and getattr(harmony, "events", None):
+            bass.notes = GrooveLibrary.overlay_bass(harmony, groove_name)
+        else:
+            bass.notes = list(harmony.bass)
         tracks.append(bass)
 
         # ---- 5. Arpeggio ----
@@ -76,24 +108,38 @@ class Arranger:
             pad.notes = pad_notes
             tracks.append(pad)
 
-        # ---- 7. Trống ----
-        if getattr(spec, "use_drums", True) and energy > 0.42:
+        # ---- 7. Trống (theo GrooveLibrary + fill/riser/crash) ----
+        if getattr(spec, "use_drums", True) and (energy > 0.42 or explicit_groove):
             drums = Track("Drums", 0, 9, is_drum=True)
-            drums.notes = cls._drum_notes(spans, bpb, style, energy, structure, rng)
+            drums.notes = cls._drum_notes(spans, bpb, style, energy, structure, rng,
+                                          groove_name=groove_name)
             tracks.append(drums)
 
-        # ---- 8. Dynamic arc + humanize ----
+        # ---- 8. Dynamic arc + humanize + swing ----
         for tr in tracks:
             tr.notes = cls._apply_dynamics(tr, structure, is_drum=tr.is_drum)
             if not tr.is_drum:
                 tr.notes = RhythmEngine.humanize(
                     tr.notes, timing=0.008, velocity=3, rng=rng, bpb=bpb)
-                if getattr(spec, "swing", 0.0) > 0:
-                    tr.notes = RhythmEngine.swing(tr.notes, spec.swing, 0.5)
+                if effective_swing > 0:
+                    tr.notes = RhythmEngine.swing(tr.notes, effective_swing, 0.5)
             tr.notes = T.sort_notes(tr.notes)
             if getattr(spec, "use_midi_cc", True) and not tr.is_drum:
                 tr.cc.extend(cls._expression_cc(structure, tr.end_beat))
-        return [t for t in tracks if t.notes]
+
+        tracks = [t for t in tracks if t.notes]
+
+        # ---- 9. Mix Assistant (velocity balance + CC7 volume + CC10 pan + fade) ----
+        if getattr(spec, "use_mix_assistant", True) and tracks:
+            MixAssistant.apply(
+                tracks,
+                structure=structure,
+                fade_in_beats=min(2.0, bpb * 0.5),
+                fade_out_beats=min(4.0, bpb),
+                add_cc=bool(getattr(spec, "use_midi_cc", True)),
+            )
+
+        return tracks
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -106,8 +152,36 @@ class Arranger:
                 "synth": 81, "pad": 89, "organ": 17}.get(inst, 0)
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _add_pickup_notes(melody: Sequence[Note], harmony, structure,
+                          bpb: float) -> List[Note]:
+        """Transition Polish: thêm nốt dẫn (pickup) trước khi vào chorus/drop/bridge."""
+        out = list(melody)
+        if not out or not getattr(structure, "spans", None):
+            return out
+        existing_onsets = [n[0] for n in out]
+        for i in range(1, len(structure.spans)):
+            nxt = structure.spans[i]
+            if nxt.name not in ("chorus", "drop", "bridge"):
+                continue
+            target_t = nxt.start_beat
+            pickup_t = max(0.0, target_t - 0.5)
+            # Chỉ thêm nếu chưa có nốt nào sát vị trí pickup
+            if any(abs(o - pickup_t) < 0.35 for o in existing_onsets):
+                continue
+            chord = harmony.chord_at(target_t) if harmony and hasattr(harmony, "chord_at") else None
+            if chord and getattr(chord, "pitches", None):
+                root = max(chord.pitches)
+                # Leading tone / bước đi nhẹ lên nốt hợp âm
+                p = T.iclip(root - 1, 52, 82)
+                out.append((round(pickup_t, 4), 0.42, p, 68))
+                existing_onsets.append(pickup_t)
+        return T.sort_notes(out)
+
+    # ------------------------------------------------------------------
     @classmethod
-    def _comp_notes(cls, harmony, spans, bpb, energy, style) -> List[Note]:
+    def _comp_notes(cls, harmony, spans, bpb, energy, style,
+                    groove_name: str = "pop_straight") -> List[Note]:
         out: List[Note] = []
         for ev in harmony.events:
             tex = SECTION_TEXTURE.get(ev.section, SECTION_TEXTURE["verse"])
@@ -115,21 +189,8 @@ class Arranger:
             vel = 52 if ev.section in ("intro", "outro", "break") else 60
             if ev.section in ("chorus", "drop"):
                 vel = 66
-            if mode == "sustain":
-                for p in ev.pitches:
-                    out.append((ev.start, ev.dur * 0.96, p, vel))
-            elif mode == "pulse":
-                steps = max(1, int(round(ev.dur / 0.5)))
-                for k in range(steps):
-                    v = int(vel * (1.0 if k % 2 == 0 else 0.78))
-                    for p in ev.pitches:
-                        out.append((ev.start + k * 0.5, 0.42, p, v))
-            else:  # stab
-                for off in (0.0, 0.75, 1.5, 2.5, 3.25):
-                    if off >= ev.dur:
-                        continue
-                    for p in ev.pitches:
-                        out.append((ev.start + off, 0.3, p, int(vel * 1.05)))
+            out.extend(GrooveLibrary.render_comp_event(
+                groove_name, ev.start, ev.dur, ev.pitches, vel, override_mode=mode))
         return T.sort_notes(out)
 
     # ------------------------------------------------------------------
@@ -164,40 +225,20 @@ class Arranger:
 
     # ------------------------------------------------------------------
     @classmethod
-    def _drum_notes(cls, spans, bpb, style, energy, structure, rng) -> List[Note]:
+    def _drum_notes(cls, spans, bpb, style, energy, structure, rng,
+                    groove_name: str = "pop_straight") -> List[Note]:
         out: List[Note] = []
-        K, S, H, OH = (GM_DRUMS["kick"], GM_DRUMS["snare"],
-                       GM_DRUMS["hat_closed"], GM_DRUMS["hat_open"])
         for span in spans:
             tex = SECTION_TEXTURE.get(span.name, {})
             if not tex.get("drums", False):
                 continue
             bars = span.bars
             heavy = span.name in ("chorus", "drop", "variation")
+            use_groove = "edm_four_on_floor" if (style == "edm" or span.name == "drop") else groove_name
             for bar in range(bars):
                 base = span.start_beat + bar * bpb
-                # kick
-                kicks = [0.0, 2.0] if not heavy else [0.0, 1.5, 2.0, 3.5]
-                if style == "edm" or span.name == "drop":
-                    kicks = [0.0, 1.0, 2.0, 3.0]
-                for off in kicks:
-                    out.append((base + off, 0.25, K, 108 if heavy else 96))
-                # snare/clap backbeat
-                for off in (1.0, 3.0):
-                    out.append((base + off, 0.25, S, 96 if heavy else 84))
-                # hats
-                sub = 0.25 if (heavy or energy > 0.75) else 0.5
-                k = 0
-                while k * sub < bpb - 1e-6:
-                    off = k * sub
-                    accent = 1.0 if abs(off % 1.0) < 1e-6 else 0.72
-                    pitch = OH if (heavy and abs(off - 3.5) < 1e-6) else H
-                    out.append((base + off, sub * 0.6, pitch,
-                                T.iclip(70 * accent, 30, 110)))
-                    k += 1
-                # open hat / ride màu ở đoạn cao
-                if heavy and bar % 2 == 1:
-                    out.append((base + 3.75, 0.25, GM_DRUMS["ride"], 62))
+                out.extend(GrooveLibrary.render_drum_bar(
+                    use_groove, base, bpb=bpb, heavy=heavy, bar_idx=bar))
         # fill / crash / riser theo điểm chuyển đoạn
         from .structure_engine import StructureEngine
         for evt in StructureEngine.transition_events(structure, None):

@@ -39,6 +39,8 @@ class MusicSpec:
     bar_snap: bool = False
     max_leap: int = 12
     seed: int = 42
+    groove: str = ""
+    use_mix_assistant: bool = True
 
 
 class IdeaParser:

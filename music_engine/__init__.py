@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__version__ = "20.0.0"
+__version__ = "21.0.0"
 
 # tên public -> module chứa nó
 _EXPORTS = {
@@ -94,6 +94,17 @@ _EXPORTS = {
     "SelfPlaySelector": "v20_pipeline",
     "CurriculumConfig": "v20_pipeline",
     "quick_mobile_menu": "v20_pipeline",
+    # v21.0
+    "MotifDNA": "motif_dna",
+    "GrooveLibrary": "groove_library",
+    "GROOVE_TEMPLATES": "groove_library",
+    "MixAssistant": "mix_assistant",
+    "PromptLibrary": "mobile_storage",
+    "TrackLibrary": "mobile_storage",
+    "SnapshotStore": "mobile_storage",
+    "MobileAppCore": "mobile_app_core",
+    "render_piano_roll_svg": "mobile_app_core",
+    "detect_safe_mode": "mobile_app_core",
 }
 
 __all__ = sorted(_EXPORTS)

@@ -115,8 +115,6 @@ class MusicPipeline:
                 seed_val=rng.randint(0, 2**31 - 1),
                 novelty_tracker=novelty_tracker)
             tokens = composer.compose()
-            if decoder is None:
-                decoder = RemiDecoder(tok)
             melody = decoder.extract_notes(tokens)
             if not melody or len(melody) < 8:
                 if verbose:
@@ -143,7 +141,6 @@ class MusicPipeline:
                                                rng=rng)
 
         # ---------------------------------------------------------- 3. Chất lượng + 4. Sửa tự động
-        tracks_provider = None  # sẽ gán sau khi có arranger
         rep = QualityGate.evaluate(melody, spec, harmony, structure)
         if verbose:
             print(f"  📊 Chất lượng ban đầu: {rep.total:.1f}/100 ({rep.verdict})")

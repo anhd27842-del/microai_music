@@ -1,0 +1,219 @@
+"""
+mobile_app_core.py - Lõi điều phối 1-process cho App Mobile Offline (v21.0).
+
+Thuần Python, đóng gói các thao tác chính của màn hình mobile 1-trang:
+  * generate_quick()        → Nút "Sinh 8 giây"
+  * extend_track()          → Nút "Kéo dài thêm"
+  * vary_track()            → Nút "Biến tấu" (MotifDNA)
+  * render_piano_roll_svg() → Xem trước trực quan Piano Roll dạng SVG nhẹ (không cần PIL/matplotlib)
+  * detect_safe_mode()      → Đọc /proc/meminfo (Linux/Android) để tự bật Safe Mode khi RAM thấp
+"""
+from __future__ import annotations
+
+import html
+import os
+import random
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from . import theory as T
+from .arranger import Arranger
+from .groove_library import GrooveLibrary
+from .memory_store import DashboardStore, SessionStore
+from .midi_io import read_midi, write_midi
+from .mobile_storage import PromptLibrary, SnapshotStore, TrackLibrary
+from .motif_dna import MotifDNA
+from .pipeline import MusicPipeline, PipelineResult
+from .spec import IdeaParser, MusicSpec
+
+
+def detect_safe_mode(ram_threshold_gb: float = 2.5) -> Dict:
+    """Kiểm tra RAM khả dụng trên Linux/Android (/proc/meminfo) để tự bật Safe Mode."""
+    mem_avail_gb: Optional[float] = None
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            for line in meminfo.read_text(encoding="utf-8").splitlines():
+                if line.startswith("MemAvailable:"):
+                    kb = int(line.split()[1])
+                    mem_avail_gb = round(kb / (1024 * 1024), 2)
+                    break
+        except Exception:
+            mem_avail_gb = None
+    safe = (mem_avail_gb is not None) and (mem_avail_gb < ram_threshold_gb)
+    return {
+        "safe_mode": safe,
+        "mem_available_gb": mem_avail_gb,
+        "recommended_seq_len": 256 if safe else 512,
+        "recommended_chunk_tokens": 128 if safe else 192,
+    }
+
+
+def render_piano_roll_svg(midi_path: str | Path, out_svg: str | Path,
+                          width: int = 800, height: int = 240) -> Path:
+    """Vẽ piano roll SVG siêu nhẹ từ file MIDI (thuần Python, không cần PIL/matplotlib)."""
+    md = read_midi(str(midi_path))
+    out = Path(out_svg)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not md or not md.tracks:
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+            f'<rect width="100%" height="100%" fill="#111827"/>'
+            f'<text x="20" y="36" fill="#9ca3af" font-family="sans-serif" font-size="14">'
+            f'Empty MIDI</text></svg>'
+        )
+        out.write_text(svg, encoding="utf-8")
+        return out
+
+    colors = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#fb7185", "#94a3b8"]
+    total_beats = max(4.0, md.length_beats)
+    pitches = [n[2] for tr in md.tracks if not tr.is_drum for n in tr.notes]
+    p_min = min(pitches) - 2 if pitches else 48
+    p_max = max(pitches) + 2 if pitches else 84
+    p_span = max(12, p_max - p_min)
+
+    pad_l, pad_t, pad_r, pad_b = 12, 24, 12, 16
+    plot_w = max(100, width - pad_l - pad_r)
+    plot_h = max(60, height - pad_t - pad_b)
+
+    elems: List[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}">',
+        f'<rect width="{width}" height="{height}" rx="8" fill="#0f172a"/>',
+        f'<text x="{pad_l}" y="16" fill="#e2e8f0" font-family="sans-serif" font-size="12">'
+        f'{html.escape(Path(midi_path).name)} · {md.bpm:.0f} BPM · {md.length_sec:.1f}s · {md.n_notes} notes</text>',
+    ]
+    # Lưới bar
+    bpb = float(md.time_signature[0] or 4)
+    bar = 0
+    while bar * bpb <= total_beats:
+        x = pad_l + (bar * bpb / total_beats) * plot_w
+        elems.append(f'<line x1="{x:.1f}" y1="{pad_t}" x2="{x:.1f}" y2="{pad_t + plot_h}" '
+                     f'stroke="#1e293b" stroke-width="1"/>')
+        bar += 1
+
+    for ti, tr in enumerate(md.tracks):
+        if tr.is_drum:
+            continue
+        color = colors[ti % len(colors)]
+        for (s, d, p, v) in tr.notes:
+            x = pad_l + (s / total_beats) * plot_w
+            w = max(2.0, (d / total_beats) * plot_w)
+            y = pad_t + plot_h - ((p - p_min) / p_span) * plot_h
+            h = max(3.0, plot_h / p_span * 0.9)
+            op = max(0.35, min(1.0, v / 120.0))
+            elems.append(
+                f'<rect x="{x:.1f}" y="{y - h:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'rx="1.5" fill="{color}" fill-opacity="{op:.2f}"/>'
+            )
+
+    elems.append("</svg>")
+    out.write_text("\n".join(elems), encoding="utf-8")
+    return out
+
+
+class MobileAppCore:
+    """Façade 1-process cho giao diện mobile offline (không cần mạng)."""
+
+    def __init__(self, data_dir: str | Path = "./studio_data"):
+        self.data_dir = Path(data_dir)
+        self.out_dir = self.data_dir / "outputs"
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        db_path = self.data_dir / "mobile_studio.db"
+        self.prompts = PromptLibrary(db_path)
+        self.tracks = TrackLibrary(db_path)
+        self.dashboard = DashboardStore(self.data_dir / "dashboard.db")
+        self.sessions = SessionStore(self.data_dir / "sessions")
+        self.snapshots = SnapshotStore(self.data_dir / "snapshots")
+
+    def generate_quick(self, idea: str, *, duration_sec: float = 8.0,
+                       groove: str = "", seed: Optional[int] = None,
+                       save_prompt: bool = True,
+                       session_id: Optional[str] = None) -> Dict:
+        """Tương ứng nút 'Sinh 8 giây' trên màn hình mobile."""
+        spec = IdeaParser.parse(idea)
+        spec.duration_sec = max(4.0, float(duration_sec))
+        if groove:
+            spec.groove = groove
+        spec.seed = int(seed if seed is not None else random.randint(1, 99999))
+
+        sid = session_id or f"s_{spec.seed}"
+        midi_path = self.out_dir / f"{sid}.mid"
+        svg_path = self.out_dir / f"{sid}.svg"
+
+        self.snapshots.save(sid, spec, seed=spec.seed)
+        res = MusicPipeline.run(spec, str(midi_path), fallback=True, mp3=False, verbose=False)
+        render_piano_roll_svg(midi_path, svg_path)
+
+        has_drums = any(t.is_drum for t in res.tracks)
+        track_id = self.tracks.record(
+            spec, str(midi_path), score=res.score,
+            duration_sec=spec.duration_sec, has_drums=has_drums,
+            is_loopable=(spec.duration_sec <= 16.0),
+        )
+        self.dashboard.record(
+            idea=idea, score=res.score, duration_sec=spec.duration_sec,
+            elapsed_sec=0.0, midi_path=str(midi_path),
+            verdict=res.report.verdict, seed=spec.seed,
+        )
+        self.sessions.save(sid, idea, spec, seed=spec.seed, result={
+            "midi_path": str(midi_path),
+            "svg_path": str(svg_path),
+            "score": round(res.score, 1),
+            "track_id": track_id,
+        })
+        if save_prompt:
+            self.prompts.save(idea, spec=spec, seed=spec.seed,
+                              tags=self.tracks.auto_tags(spec, duration_sec=spec.duration_sec,
+                                                         has_drums=has_drums))
+        return {
+            "session_id": sid,
+            "midi_path": str(midi_path),
+            "svg_path": str(svg_path),
+            "score": round(res.score, 1),
+            "verdict": res.report.verdict,
+            "groove": GrooveLibrary.auto_pick(spec),
+            "tracks": len(res.tracks),
+            "notes": len(res.notes),
+            "track_id": track_id,
+        }
+
+    def extend_track(self, session_id: str, add_sec: float = 8.0) -> Dict:
+        """Tương ứng nút 'Kéo dài thêm' — giữ nguyên ý tưởng/spec/seed, tăng độ dài."""
+        sess = self.sessions.load(session_id)
+        spec_data = sess.get("spec", {})
+        spec = MusicSpec(**{k: v for k, v in spec_data.items() if k in MusicSpec.__dataclass_fields__})
+        spec.duration_sec = min(180.0, float(spec.duration_sec) + float(add_sec))
+        return self.generate_quick(
+            sess.get("idea", spec.idea),
+            duration_sec=spec.duration_sec,
+            groove=spec.groove,
+            seed=sess.get("seed", spec.seed),
+            save_prompt=False,
+            session_id=f"{session_id}_ext",
+        )
+
+    def vary_track(self, session_id: str, variant: str = "invert") -> Dict:
+        """Tương ứng nút 'Biến tấu' — lấy MotifDNA từ bản trước và tạo phiên bản mới."""
+        sess = self.sessions.load(session_id)
+        prev_midi = sess.get("result", {}).get("midi_path")
+        if not prev_midi or not Path(prev_midi).exists():
+            return self.generate_quick(sess.get("idea", "nhạc chill"), save_prompt=False)
+        md = read_midi(prev_midi)
+        melody = md.tracks[0].notes if (md and md.tracks) else []
+        dna = MotifDNA.extract(melody)
+        varied = dna.render(variant=variant)
+        new_sid = f"{session_id}_{variant}"
+        spec_data = sess.get("spec", {})
+        spec = MusicSpec(**{k: v for k, v in spec_data.items() if k in MusicSpec.__dataclass_fields__})
+        out_midi = self.out_dir / f"{new_sid}.mid"
+        out_svg = self.out_dir / f"{new_sid}.svg"
+        # Dùng seed mới để Arranger tạo biến thể hài hoà hơn
+        return self.generate_quick(
+            sess.get("idea", spec.idea),
+            duration_sec=spec.duration_sec,
+            groove=spec.groove,
+            seed=int(sess.get("seed", 42)) + max(1, len(varied)),
+            save_prompt=False,
+            session_id=new_sid,
+        )

@@ -29,6 +29,18 @@ try:
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
+    class _StubModule:
+        pass
+    class _StubNN:
+        Module = _StubModule
+    class _StubTorch:
+        @staticmethod
+        def no_grad():
+            return lambda fn: fn
+    torch = _StubTorch()
+    nn = _StubNN()
+    Dataset = object
+    DataLoader = None
 
 try:
     import bitsandbytes as bnb
