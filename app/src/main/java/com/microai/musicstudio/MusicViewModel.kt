@@ -1,5 +1,8 @@
 package com.microai.musicstudio
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.chaquo.python.Python
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +25,16 @@ class MusicViewModel : ViewModel() {
     private val py = Python.getInstance()
     private val mobileCore = py.getModule("music_engine.mobile_app_core")
 
-    var state = MusicState()
+    var state by mutableStateOf(MusicState())
         private set
+
+    fun updatePcm(pcm: ShortArray?) {
+        state = state.copy(lastPcm = pcm)
+    }
+
+    fun showInfo(message: String) {
+        state = state.copy(lastInfo = message, lastError = null)
+    }
 
     private fun parseResult(result: Map<*, *>, midiPath: String, filesDir: File): MusicState {
         val score = (result["score"] as? Number)?.toFloat() ?: 0f

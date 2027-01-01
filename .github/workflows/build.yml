@@ -40,14 +40,16 @@ jobs:
                -O app/src/main/assets/TimGM6mb.sf2
           ls -lh app/src/main/assets/
 
-      - name: Verify model size
+      - name: Verify downloads
         run: |
-          SIZE=$(stat -c%s app/src/main/assets/music_lite_int8.ptl)
-          echo "Model size: $SIZE bytes"
-          if [ "$SIZE" -lt 300000000 ]; then
-            echo "❌ Model quá nhỏ, tải lỗi!"
-            exit 1
-          fi
+          set -e
+          PTL_SIZE=$(stat -c%s app/src/main/assets/music_lite_int8.ptl)
+          SF2_SIZE=$(stat -c%s app/src/main/assets/TimGM6mb.sf2)
+          echo "Model size: $PTL_SIZE bytes"
+          echo "SoundFont size: $SF2_SIZE bytes"
+          [ "$PTL_SIZE" -gt 300000000 ] || { echo "❌ Model quá nhỏ, tải lỗi!"; exit 1; }
+          [ "$SF2_SIZE" -gt 1000000 ] || { echo "❌ SoundFont quá nhỏ, tải lỗi!"; exit 1; }
+          echo "✅ OK"
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --stacktrace

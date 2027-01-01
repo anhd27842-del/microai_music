@@ -18,10 +18,12 @@
 ### 3. UI 1 màn hình Jetpack Compose & cầu nối Kotlin ↔ Python ↔ C++
 - `app/src/main/java/com/microai/musicstudio/MainActivity.kt` — `MusicStudioScreen` 1 màn hình dùng 1 tay: 5 dropdown (`Mood`, `Key`, `BPM`, `Inst`, `Groove`), `WaveformView`, `PianoRollWebView`, 3 nút chính (`Sinh 8s`, `Biến tấu`, `Kéo dài`), 3 nút phụ (`Lưu`, `Mix`, `DNA`), điểm Critic Score và báo lỗi.
 - `app/src/main/java/com/microai/musicstudio/MusicViewModel.kt` — gọi các hàm Python `generate_quick`, `vary_track`, `extend_track`, `get_mix_summary`, `get_motif_dna_summary`.
-- `app/src/main/java/com/microai/musicstudio/MidiPlayer.kt` — gọi JNI `nativeRenderMidiToPcm()` + phát `AudioTrack`, kèm `sf2Path()` copy `TimGM6mb.sf2` từ `assets/` ra `filesDir`.
+- `app/src/main/java/com/microai/musicstudio/MidiPlayer.kt` — gọi JNI `renderMidiToPcm()` (`musicrenderer`) + phát `AudioTrack`, kèm `sf2Path()` copy `TimGM6mb.sf2` từ `assets/` ra `filesDir`.
 - `app/src/main/java/com/microai/musicstudio/WaveformView.kt` — vẽ waveform từ PCM `ShortArray` (nhẹ, không cần WAV).
 - `app/src/main/java/com/microai/musicstudio/PianoRollWebView.kt` — hiển thị file HTML/SVG piano roll offline.
-- `app/src/main/cpp/CMakeLists.txt` & `tsf_impl.cpp` — cầu nối JNI TinySoundFont có guard `#if __has_include("tsf.h")` (không crash khi chưa chép `tsf.h`).
+- `app/src/main/cpp/CMakeLists.txt`, `tsf_impl.cpp`, **`tsf.h`**, **`tml.h`** — đã có đủ 2 file header TinySoundFont + TinyMidiLoader đúng vị trí, cầu nối JNI `renderMidiToPcm()` tự detect qua `__has_include(...)`.
+- `MusicViewModel.kt` & `MainActivity.kt` — đã sửa Compose reactivity (`var state by mutableStateOf(MusicState())`), bỏ biến `state` trùng lặp trong `MusicStudioScreen`, bổ sung `updatePcm()`, `showInfo()`, và nâng cấp `saveToDownloads()` dùng **`MediaStore.Downloads`** cho Android 10+.
+- `.github/workflows/build.yml` — đã thêm bước `Verify downloads` kiểm tra dung lượng cả `music_lite_int8.ptl` (> 300MB) và `TimGM6mb.sf2` (> 1MB).
 
 ### 4. Python Engine v21.0 & Wrappers cho Kotlin
 - `app/src/main/python/music_engine/mobile_app_core.py` — bổ sung đầy đủ wrapper cấp module: `generate_quick()`, `vary_track()`, `extend_track()`, `get_dropdown_options()`, `get_mix_summary()`, `get_motif_dna_summary()`.
@@ -32,18 +34,13 @@
 
 ## ❌ Việc CHƯA làm (cần hoàn thiện thêm trên PC / Colab / Android Studio)
 
-1. **Chưa có file nhị phân `TimGM6mb.sf2` (~6MB) trong `app/src/main/assets/`**
-   - Cần tải SoundFont hợp lệ về đặt vào `app/src/main/assets/TimGM6mb.sf2` (kiểm tra license trước khi phát hành).
-2. **Chưa có file `music_lite_int8.ptl` (~334MB) / checkpoint `.pt` gốc**
-   - Môi trường này không có file checkpoint gốc, `torch`, `onnx`, `onnxruntime`, GPU.
-   - Khi có `.pt`, chạy `scripts/export_onnx_mobile.py` trên PC/Colab; khi phát hành Play Store nên dùng **Play Asset Delivery** để vượt giới hạn 150MB.
-3. **Chưa có `tsf.h` & `tml.h` (TinySoundFont + TinyMidiLoader) đầy đủ trong `app/src/main/cpp/`**
-   - Hiện `tsf_impl.cpp` chỉ là stub an toàn (guard `#if __has_include("tsf.h")`) để build không lỗi. Cần thêm `tsf.h` + `tml.h` và nối vòng lặp parse MIDI event → `tsf_note_on`/`tsf_note_off` → `tsf_render_short` để phát đúng giai điệu MIDI.
-4. **Chưa compile & chạy thử APK thực tế trên máy Android**
-   - Môi trường VM này không có Android SDK/NDK, Gradle, JDK Android, hay thiết bị thật. Hãy chạy workflow `.github/workflows/build-apk.yml` trên GitHub Actions hoặc mở bằng Android Studio để compile/fix cảnh báo Gradle (nếu có) và test trên điện thoại.
-5. **Chưa tạo file `gradlew` / `gradle-wrapper.jar` nhị phân**
+1. **Chưa compile & chạy thử APK thực tế trên máy Android**
+   - Môi trường VM này không có Android SDK/NDK, Gradle, JDK Android, hay thiết bị thật. Hãy chạy workflow `.github/workflows/build.yml` (**HeHe**) trên GitHub Actions để tải `app-debug-apk` và test trên điện thoại.
+2. **Chưa có file nhị phân `TimGM6mb.sf2` & `music_lite_int8.ptl` trong local repo**
+   - Workflow `.github/workflows/build.yml` sẽ tự tải từ HuggingFace khi chạy GitHub Actions và kiểm tra dung lượng qua bước `Verify downloads`. Khi phát hành Play Store nên dùng **Play Asset Delivery** để vượt giới hạn 150MB.
+3. **Chưa tạo file `gradlew` / `gradle-wrapper.jar` nhị phân**
    - GitHub Actions workflow đã dùng `gradle/actions/setup-gradle@v4` (Gradle 8.7) nên không phụ thuộc `gradlew`. Nếu build local bằng Android Studio, IDE sẽ tự sync hoặc chạy `gradle wrapper`.
-6. **Chưa triển khai các tính năng OS-level nâng cao**
-   - Thermal throttle, đọc phần trăm pin qua `BatteryManager`, `WorkManager` chạy nền khi sạc, Room SQLite native, Android Share Intent (hiện `saveToDownloads()` copy trực tiếp sang thư mục Download — với Android 10+ nên nâng cấp sang `MediaStore`).
-7. **Các ý tưởng phụ chưa triển khai trong danh sách 25 ý tưởng ban đầu**
+4. **Chưa triển khai các tính năng OS-level nâng cao**
+   - Thermal throttle, đọc phần trăm pin qua `BatteryManager`, `WorkManager` chạy nền khi sạc, Room SQLite native, Android Share Intent.
+5. **Các ý tưởng phụ chưa triển khai trong danh sách 25 ý tưởng ban đầu**
    - `#1` Harmonic Intent, `#3` Emotional Arc, `#6` Counterpoint AI module riêng, `#7` A/B Compare, `#10` Self-Improving Critic, `#11` Cloud-Job Offload, `#13` Vocal Guide Track, `#14` Cover Style Transfer, `#16` MIDI Diff, `#18` Learning Curve Dashboard PNG, `#19` Multi-User Profiles, `#20` Lyrics-Aware Melody, `#22` Loop & Stinger, `#23` Ambient Mode, `#24` Explain-Why Mode, `#25` Privacy Mode.
