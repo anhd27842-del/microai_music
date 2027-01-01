@@ -1,0 +1,60 @@
+name: HeHe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Python 3.11 (for Chaquopy)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Download model + soundfont
+        run: |
+          mkdir -p app/src/main/assets
+          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_lite_int8.ptl" \
+               -O app/src/main/assets/music_lite_int8.ptl
+          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/TimGM6mb.sf2" \
+               -O app/src/main/assets/TimGM6mb.sf2
+          ls -lh app/src/main/assets/
+
+      - name: Verify model size
+        run: |
+          SIZE=$(stat -c%s app/src/main/assets/music_lite_int8.ptl)
+          echo "Model size: $SIZE bytes"
+          if [ "$SIZE" -lt 300000000 ]; then
+            echo "❌ Model quá nhỏ, tải lỗi!"
+            exit 1
+          fi
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

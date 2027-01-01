@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Model + soundfont
+app/src/main/assets/*.ptl
+app/src/main/assets/*.sf2

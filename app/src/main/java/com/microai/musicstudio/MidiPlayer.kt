@@ -7,46 +7,40 @@ import android.media.AudioTrack
 import java.io.File
 
 /**
- * MidiPlayer - Cầu nối Kotlin <-> JNI TinySoundFont + AudioTrack offline.
- * Yêu cầu đặt `tsf.h` vào app/src/main/cpp/ và `TimGM6mb.sf2` vào app/src/main/assets/.
+ * MidiPlayer - Cầu nối Kotlin <-> JNI TinySoundFont (`musicrenderer`) + AudioTrack offline.
  */
 object MidiPlayer {
-    private const val SAMPLE_RATE = 44100
     private var nativeLoaded = false
 
     init {
         nativeLoaded = try {
-            System.loadLibrary("tsf_midi")
+            System.loadLibrary("musicrenderer")
             true
         } catch (_: UnsatisfiedLinkError) {
             false
         }
     }
 
-    @JvmStatic
-    private external fun nativeRenderMidiToPcm(
+    external fun renderMidiToPcm(midiPath: String, sf2Path: String, sampleRate: Int): ShortArray
+
+    fun play(
         midiPath: String,
         sf2Path: String,
-        sampleRate: Int,
-    ): ShortArray?
-
-    fun renderMidiToPcm(midiPath: String, sf2Path: String): ShortArray? {
-        if (!nativeLoaded) return null
-        if (!File(midiPath).exists() || !File(sf2Path).exists()) return null
-        return nativeRenderMidiToPcm(midiPath, sf2Path, SAMPLE_RATE)
-    }
-
-    fun play(midiPath: String, sf2Path: String, onPcmReady: ((ShortArray) -> Unit)? = null): Boolean {
-        val pcm = renderMidiToPcm(midiPath, sf2Path) ?: return false
+        sampleRate: Int = 22050,
+        onPcmReady: ((ShortArray) -> Unit)? = null,
+    ): Boolean {
+        if (!nativeLoaded) return false
+        if (!File(midiPath).exists() || !File(sf2Path).exists()) return false
+        val pcm = renderMidiToPcm(midiPath, sf2Path, sampleRate)
         onPcmReady?.invoke(pcm)
         if (pcm.isEmpty()) return false
 
         val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
+            sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        val track = AudioTrack.Builder()
+        val audioTrack = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -55,8 +49,8 @@ object MidiPlayer {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setSampleRate(SAMPLE_RATE)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
@@ -64,8 +58,8 @@ object MidiPlayer {
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
 
-        track.write(pcm, 0, pcm.size)
-        track.play()
+        audioTrack.write(pcm, 0, pcm.size)
+        audioTrack.play()
         return true
     }
 
