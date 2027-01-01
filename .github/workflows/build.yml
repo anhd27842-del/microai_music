@@ -1,9 +1,27 @@
-name: HeHe
+name: HeHe Thin APK (model tải trong app)
+
+# GĐ 4 — "Thin APK + Asset Manager":
+#   * APK KHÔNG nhúng model 320MB → chỉ ~20-25MB.
+#   * Nhúng TimGM6mb.sf2 (~6MB) để máy nghe được ngay lần đầu (Cách B).
+#   * music_int8_balanced.onnx do người dùng tải trong app (📦 → /storage/…/music_model/models/).
+#   * Có tuỳ chọn build kèm model khi kích hoạt workflow_dispatch embed_model=true
+#     (chỉ dùng cho bản nội bộ — APK >350MB không tải qua Play Store được).
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      embed_model:
+        description: 'Nhúng music_int8_balanced.onnx vào APK (không khuyến nghị)'
+        required: false
+        type: boolean
+        default: false
+      embed_soundfont:
+        description: 'Nhúng TimGM6mb.sf2 vào APK (~6MB, khuyến nghị bật)'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -33,32 +51,61 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Download model + soundfont
+      - name: Download SoundFont (nhúng APK — Cách B)
+        if: ${{ github.event_name == 'push' || inputs.embed_soundfont }}
         run: |
           mkdir -p app/src/main/assets
-          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_lite_int8.ptl" \
-               -O app/src/main/assets/music_lite_int8.ptl
           wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/TimGM6mb.sf2" \
                -O app/src/main/assets/TimGM6mb.sf2
+          # Link HuggingFace phải là resolve/main/... (KHÔNG phải /blob/)
+          head -c 4 app/src/main/assets/TimGM6mb.sf2 | grep -q "RIFF" \
+            || { echo "❌ TimGM6mb.sf2 không phải RIFF — link sai/404 HTML"; exit 1; }
+          echo "SHA256(TimGM6mb.sf2)=$(sha256sum app/src/main/assets/TimGM6mb.sf2 | cut -d' ' -f1)"
           ls -lh app/src/main/assets/
 
-      - name: Verify downloads
+      - name: (Tuỳ chọn) Nhúng model ONNX vào APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.embed_model }}
+        run: |
+          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_int8_balanced.onnx" \
+               -O app/src/main/assets/music_int8_balanced.onnx
+          SIZE=$(stat -c%s app/src/main/assets/music_int8_balanced.onnx)
+          [ "$SIZE" -gt 300000000 ] || { echo "❌ Model ONNX quá nhỏ ($SIZE) — tải lỗi"; exit 1; }
+          echo "SHA256(onnx)=$(sha256sum app/src/main/assets/music_int8_balanced.onnx | cut -d' ' -f1)"
+
+      - name: Verify thin assets
         run: |
           set -e
-          PTL_SIZE=$(stat -c%s app/src/main/assets/music_lite_int8.ptl)
-          SF2_SIZE=$(stat -c%s app/src/main/assets/TimGM6mb.sf2)
-          echo "Model size: $PTL_SIZE bytes"
-          echo "SoundFont size: $SF2_SIZE bytes"
-          [ "$PTL_SIZE" -gt 300000000 ] || { echo "❌ Model quá nhỏ, tải lỗi!"; exit 1; }
-          [ "$SF2_SIZE" -gt 1000000 ] || { echo "❌ SoundFont quá nhỏ, tải lỗi!"; exit 1; }
+          SF2=app/src/main/assets/TimGM6mb.sf2
+          if [ -f "$SF2" ]; then
+            SF2_SIZE=$(stat -c%s "$SF2")
+            echo "SoundFont size: $SF2_SIZE bytes"
+            [ "$SF2_SIZE" -gt 1000000 ] || { echo "❌ SoundFont quá nhỏ, tải lỗi!"; exit 1; }
+          else
+            echo "ℹ️ APK không kèm soundfont — người dùng sẽ tải trong 📦 Trạm tài nguyên"
+          fi
+          if [ -f app/src/main/assets/music_lite_int8.ptl ]; then
+            echo "⚠️ Phát hiện .ptl cũ trong assets — xoá khỏi APK nhẹ"
+            rm -f app/src/main/assets/music_lite_int8.ptl
+          fi
           echo "✅ OK"
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --stacktrace
 
+      - name: Report APK size
+        run: |
+          ls -lh app/build/outputs/apk/debug/
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          SIZE=$(stat -c%s "$APK")
+          echo "APK: $SIZE bytes (~$((SIZE/1024/1024))MB)"
+          if [ "$SIZE" -gt 120000000 ]; then
+            echo "❌ APK >120MB — model/soundfont lớn đang bị nhúng nhầm"; exit 1
+          fi
+          echo "sha256=$(sha256sum "$APK" | cut -d' ' -f1)"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
+          name: microai-studio-thin-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
