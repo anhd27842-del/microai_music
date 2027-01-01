@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.kapt")
     id("com.chaquo.python")
 }
 
@@ -14,7 +15,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = 1
-        versionName = "21.0.0"
+        versionName = "22.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -67,7 +68,7 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.11"
-        // Core music_engine v21.0 runs pure Python (no torch/numpy/mido required).
+        // Core music_engine v22.0 runs pure Python (no torch/numpy/mido required).
         // Add pip packages below only if needed on device.
     }
 }
@@ -83,4 +84,13 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // OS-level features: WorkManager (charging background jobs) + Room SQLite native
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    kapt("androidx.room:room-compiler:2.6.1")
+
+    // PyTorch Mobile Lite (.ptl) inference support
+    implementation("org.pytorch:pytorch_android_lite:1.13.1")
 }

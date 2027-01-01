@@ -263,6 +263,31 @@ def _render_svg_string(midi_path: str | Path, width: int = 800, height: int = 24
             pass
 
 
+def extract_piano_roll_notes(midi_path: str | Path, max_notes: int = 420) -> Tuple[List[Dict], float]:
+    """Extracts compact note dicts directly for native Android Compose PianoRollCanvas."""
+    md = read_midi(str(midi_path))
+    if not md or not md.tracks:
+        return [], 8.0
+    items: List[Dict] = []
+    for tr in md.tracks:
+        tname = (tr.name or "melody").lower()
+        is_drum = bool(tr.is_drum)
+        for (s, d, p, v) in tr.notes:
+            items.append({
+                "s": round(float(s), 3),
+                "d": round(float(d), 3),
+                "p": int(p),
+                "v": int(v),
+                "t": tname,
+                "drum": is_drum,
+            })
+            if len(items) >= max_notes:
+                break
+        if len(items) >= max_notes:
+            break
+    return items, round(float(max(4.0, md.length_beats)), 2)
+
+
 def generate_quick(mood: str = "thư giãn", key: str = "C", bpm: int = 100,
                    instrument: str = "piano", groove: str = "pop_straight",
                    duration_sec: float = 8.0,
@@ -275,16 +300,96 @@ def generate_quick(mood: str = "thư giãn", key: str = "C", bpm: int = 100,
     md = read_midi(out_path)
     total_dur = round(float(md.length_sec), 2) if md else round(float(spec.duration_sec), 2)
     svg = _render_svg_string(out_path)
+    pr_notes, total_beats = extract_piano_roll_notes(out_path)
     return {
         "midi_path": out_path,
         "score": round(float(res.score), 1),
         "notes": int(md.n_notes if md else len(res.notes)),
         "duration": total_dur,
+        "total_beats": total_beats,
         "verdict": res.report.verdict,
         "groove": GrooveLibrary.auto_pick(spec),
         "tracks": len(res.tracks),
         "seed": spec.seed,
         "piano_roll_svg": svg,
+        "piano_roll_notes": pr_notes,
+    }
+
+
+def generate_quick_studio(
+    mood: str = "thư giãn",
+    key: str = "C",
+    bpm: int = 100,
+    instrument: str = "piano",
+    groove: str = "pop_straight",
+    duration_sec: float = 8.0,
+    midi_path: Optional[str] = None,
+    seed: Optional[int] = None,
+    harmonic_intent: str = "uplifting",
+    emotional_arc: str = "hero_journey",
+    counterpoint_enabled: bool = False,
+    vocal_guide_enabled: bool = False,
+    cover_style: str = "none",
+    ambient_mode: bool = False,
+    loop_stinger_mode: str = "full",
+    lyrics_text: str = "",
+    explain_why: bool = False,
+) -> Dict:
+    """Extended mobile wrapper integrating the 16 Studio Lab features cleanly."""
+    from . import studio_features as sf
+
+    spec = _build_spec_from_params(mood, key, bpm, instrument, groove, duration_sec, seed=seed)
+    sf.apply_harmonic_intent(spec, harmonic_intent)
+    if cover_style and cover_style.lower() != "none":
+        sf.apply_cover_style(spec, cover_style)
+    spec.use_counter_melody = bool(counterpoint_enabled)
+
+    out_path = str(midi_path or Path(f"./output_{spec.seed}.mid"))
+    res = MusicPipeline.run(spec, out_path, fallback=True, mp3=False, verbose=False)
+
+    # Apply post-processing tracks (#3, #6, #13, #20, #22, #23)
+    md = read_midi(out_path)
+    tracks = list(res.tracks)
+    total_beats = float(md.length_beats) if md else (spec.duration_sec * spec.bpm / 60.0)
+
+    if tracks:
+        mel_track = tracks[0]
+        if lyrics_text:
+            mel_track.notes = sf.apply_lyrics_rhythm(mel_track.notes, lyrics_text)
+        if emotional_arc and emotional_arc.lower() != "flat":
+            mel_track.notes = sf.apply_emotional_arc(mel_track.notes, total_beats, emotional_arc)
+        if counterpoint_enabled and not any((t.name or "").lower() == "counter" for t in tracks):
+            tracks.append(sf.generate_counterpoint_track(mel_track.notes))
+        if vocal_guide_enabled and not any((t.name or "").lower() == "vocalguide" for t in tracks):
+            tracks.append(sf.generate_vocal_guide_track(mel_track.notes, lyrics=lyrics_text))
+        if ambient_mode:
+            tracks = sf.apply_ambient_mode(tracks)
+        if loop_stinger_mode in ("loop", "stinger"):
+            tracks = sf.apply_loop_or_stinger(tracks, total_beats, loop_stinger_mode)
+
+        write_midi(out_path, tracks, bpm=spec.bpm,
+                   time_signature=getattr(spec, "time_signature", (4, 4)),
+                   key_name=getattr(spec, "key", "C"))
+
+    md = read_midi(out_path)
+    total_dur = round(float(md.length_sec), 2) if md else round(float(spec.duration_sec), 2)
+    pr_notes, out_beats = extract_piano_roll_notes(out_path)
+    explain = (
+        sf.explain_track_decisions(out_path, mood, key, spec.bpm, spec.groove, harmonic_intent, emotional_arc)
+        if explain_why else ""
+    )
+    return {
+        "midi_path": out_path,
+        "score": round(float(res.score), 1),
+        "notes": int(md.n_notes if md else len(res.notes)),
+        "duration": total_dur,
+        "total_beats": out_beats,
+        "verdict": res.report.verdict,
+        "groove": GrooveLibrary.auto_pick(spec),
+        "tracks": len(tracks),
+        "seed": spec.seed,
+        "piano_roll_notes": pr_notes,
+        "explain": explain,
     }
 
 
@@ -350,3 +455,25 @@ def get_motif_dna_summary(midi_path: str) -> Dict:
     d["length"] = dna.length
     d["total_beats"] = round(dna.total_beats, 2)
     return d
+
+
+def ab_compare_tracks(midi_a: str, midi_b: str) -> Dict:
+    from .studio_features import ab_compare_tracks as _ab
+    return _ab(midi_a, midi_b)
+
+
+def diff_midi_tracks(midi_a: str, midi_b: str) -> Dict:
+    from .studio_features import diff_midi_tracks as _diff
+    return _diff(midi_a, midi_b)
+
+
+def export_learning_curve_png(out_path: str) -> str:
+    from .studio_features import export_learning_curve_png as _exp
+    return str(_exp(out_path))
+
+
+def explain_track_decisions(midi_path: str, mood: str, key: str, bpm: int,
+                            groove: str, harmonic_intent: str = "uplifting",
+                            emotional_arc: str = "hero_journey") -> str:
+    from .studio_features import explain_track_decisions as _expl
+    return _expl(midi_path, mood, key, bpm, groove, harmonic_intent, emotional_arc)

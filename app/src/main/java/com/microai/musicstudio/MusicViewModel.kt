@@ -1,11 +1,21 @@
 package com.microai.musicstudio
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
+import com.microai.musicstudio.os.DeviceGuard
+import com.microai.musicstudio.os.StudioDatabase
+import com.microai.musicstudio.os.TrackEntity
+import com.microai.musicstudio.ui.StudioColors
+import com.microai.musicstudio.ui.components.PianoNote
+import com.microai.musicstudio.ui.sheets.MixTrackUi
+import com.microai.musicstudio.ui.sheets.MotifDnaUi
+import com.microai.musicstudio.ui.sheets.StudioToolsState
+import com.microai.musicstudio.ui.sheets.defaultMixTracks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -13,11 +23,17 @@ import java.io.File
 data class MusicState(
     val isGenerating: Boolean = false,
     val lastMidiPath: String? = null,
-    val lastSvgPath: String? = null,
+    val prevMidiPath: String? = null,
     val lastPcm: ShortArray? = null,
     val lastScore: Float = 0f,
     val lastNotes: Int = 0,
     val lastDuration: Float = 0f,
+    val totalBeats: Float = 16f,
+    val pianoNotes: List<PianoNote> = emptyList(),
+    val mixTracks: List<MixTrackUi> = defaultMixTracks(),
+    val dnaInfo: MotifDnaUi = MotifDnaUi(),
+    val usePtlModel: Boolean = false,
+    val tools: StudioToolsState = StudioToolsState(),
     val lastInfo: String? = null,
     val lastError: String? = null,
 )
@@ -37,28 +53,183 @@ class MusicViewModel : ViewModel() {
         state = state.copy(lastInfo = message, lastError = null)
     }
 
-    private fun parseResult(result: PyObject, midiPath: String, filesDir: File): MusicState {
-        val score = result.get("score")?.toFloat() ?: 0f
-        val notes = result.get("notes")?.toInt() ?: 0
-        val dur = result.get("duration")?.toFloat() ?: 0f
-        val svg = result.get("piano_roll_svg")?.toString() ?: ""
+    fun clearError() {
+        state = state.copy(lastError = null)
+    }
 
-        val svgPath = File(filesDir, "piano_roll.html").apply {
-            writeText("<html><body style='background:#111;margin:0;padding:0'>$svg</body></html>")
-        }.absolutePath
+    fun clearInfo() {
+        state = state.copy(lastInfo = null)
+    }
+
+    fun updateTools(tools: StudioToolsState) {
+        state = state.copy(tools = tools)
+    }
+
+    fun updateDeviceTelemetry(batteryPct: Int?, isCharging: Boolean, thermalLabel: String) {
+        state = state.copy(
+            tools = state.tools.copy(
+                batteryPct = batteryPct,
+                isCharging = isCharging,
+                thermalStatus = thermalLabel,
+            )
+        )
+    }
+
+    fun togglePtlModel(context: Context) {
+        val next = !state.usePtlModel
+        if (next && !PtlModelBridge.isModelAssetAvailable(context)) {
+            state = state.copy(
+                usePtlModel = false,
+                lastInfo = "Chưa có music_lite_int8.ptl trong assets — dùng Python Engine",
+            )
+            return
+        }
+        val loaded = if (next) PtlModelBridge.ensureLoaded(context) else false
+        state = state.copy(
+            usePtlModel = next && loaded,
+            lastInfo = if (next && loaded) "Đã bật AI.ptl (PyTorch Mobile Lite)" else "Đang dùng Python Engine thuần",
+        )
+    }
+
+    fun updateTrackVolume(name: String, vol: Int) {
+        state = state.copy(
+            mixTracks = state.mixTracks.map { if (it.name.equals(name, true)) it.copy(volume = vol) else it }
+        )
+    }
+
+    fun updateTrackPan(name: String, pan: Int) {
+        state = state.copy(
+            mixTracks = state.mixTracks.map { if (it.name.equals(name, true)) it.copy(pan = pan) else it }
+        )
+    }
+
+    /**
+     * Reads a key from a Python dict safely in Chaquopy.
+     * NOTE: `PyObject.get(key)` accesses an *attribute*, NOT a dict key!
+     * Always use `callAttr("get", key)` for Python dicts.
+     */
+    private fun PyObject.dictGet(key: String): PyObject? {
+        return try {
+            this.callAttr("get", key)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun PyObject.dictFloat(vararg keys: String, default: Float = 0f): Float {
+        for (k in keys) {
+            val v = this.dictGet(k)
+            if (v != null && v.toString() != "None") {
+                try {
+                    return v.toFloat()
+                } catch (_: Exception) {
+                    v.toString().toFloatOrNull()?.let { return it }
+                }
+            }
+        }
+        return default
+    }
+
+    private fun PyObject.dictInt(vararg keys: String, default: Int = 0): Int {
+        for (k in keys) {
+            val v = this.dictGet(k)
+            if (v != null && v.toString() != "None") {
+                try {
+                    return v.toInt()
+                } catch (_: Exception) {
+                    v.toString().toIntOrNull()?.let { return it }
+                }
+            }
+        }
+        return default
+    }
+
+    private fun PyObject.dictString(vararg keys: String, default: String = ""): String {
+        for (k in keys) {
+            val v = this.dictGet(k)
+            if (v != null && v.toString() != "None") return v.toString()
+        }
+        return default
+    }
+
+    private fun parsePianoNotes(result: PyObject): Pair<List<PianoNote>, Float> {
+        val out = mutableListOf<PianoNote>()
+        var maxBeat = 16f
+        try {
+            val rawNotes = result.dictGet("piano_roll_notes")?.asList() ?: emptyList()
+            for (item in rawNotes) {
+                val s = item.dictFloat("s", "start")
+                val d = item.dictFloat("d", "duration", default = 0.5f)
+                val p = item.dictInt("p", "pitch", default = 60)
+                val v = item.dictInt("v", "velocity", default = 80)
+                val tr = item.dictString("t", "track", default = "melody")
+                val drum = item.dictString("drum", default = "false").equals("true", true) ||
+                    item.dictString("drum", default = "0") == "1"
+                out.add(PianoNote(s, d, p, v, tr, drum))
+                if (s + d > maxBeat) maxBeat = s + d
+            }
+        } catch (_: Exception) {
+            // Keep empty list safely
+        }
+        val beatsFromPy = result.dictFloat("total_beats", default = maxBeat)
+        return out to maxOf(8f, beatsFromPy, maxBeat)
+    }
+
+    private fun parseResult(result: PyObject, midiPath: String): MusicState {
+        // Fix for score = 0: check dict keys via callAttr("get", ...)
+        val score = result.dictFloat("score", "critic_score", "best_score", default = 0f)
+        val notes = result.dictInt("notes", "n_notes", default = 0)
+        val dur = result.dictFloat("duration", "length_sec", default = 0f)
+        val (pianoNotes, totalBeats) = parsePianoNotes(result)
+        val explain = result.dictString("explain", default = "").ifBlank { null }
 
         return state.copy(
             isGenerating = false,
+            prevMidiPath = state.lastMidiPath,
             lastMidiPath = midiPath,
-            lastSvgPath = svgPath,
             lastScore = score,
             lastNotes = notes,
             lastDuration = dur,
+            totalBeats = totalBeats,
+            pianoNotes = pianoNotes,
+            tools = state.tools.copy(lastExplainText = explain ?: state.tools.lastExplainText),
             lastError = null,
         )
     }
 
+    private suspend fun recordToRoom(
+        context: Context,
+        midiPath: String,
+        mood: String,
+        key: String,
+        bpm: Int,
+        instrument: String,
+        groove: String,
+        st: MusicState,
+    ) {
+        try {
+            StudioDatabase.get(context).trackDao().insert(
+                TrackEntity(
+                    midiPath = midiPath,
+                    mood = mood,
+                    keyName = key,
+                    bpm = bpm,
+                    instrument = instrument,
+                    groove = groove,
+                    score = st.lastScore,
+                    notes = st.lastNotes,
+                    durationSec = st.lastDuration,
+                    engineMode = if (state.usePtlModel) "AI.ptl" else "Python",
+                    profile = state.tools.activeProfile,
+                )
+            )
+        } catch (_: Exception) {
+            // Non-fatal if DB write fails in constrained test environment
+        }
+    }
+
     suspend fun generateQuick(
+        context: Context,
         mood: String,
         key: String,
         bpm: Int,
@@ -68,21 +239,67 @@ class MusicViewModel : ViewModel() {
         filesDir: File,
     ): MusicState = withContext(Dispatchers.Default) {
         try {
-            state = state.copy(isGenerating = true, lastError = null, lastInfo = null)
-            val midiPath = File(filesDir, "output_${System.currentTimeMillis()}.mid").absolutePath
-            val result = mobileCore.callAttr(
-                "generate_quick",
-                mood, key, bpm, instrument, groove, durationSec.toFloat(), midiPath
+            val telemetry = DeviceGuard.snapshot(context)
+            val safeDur = if (telemetry.shouldThrottle) {
+                minOf(durationSec, telemetry.recommendedDurationSec)
+            } else {
+                durationSec
+            }
+
+            state = state.copy(
+                isGenerating = true,
+                lastError = null,
+                lastInfo = if (telemetry.shouldThrottle) "Thermal/Pin guard: rút gọn còn ${safeDur}s" else null,
+                tools = state.tools.copy(
+                    batteryPct = telemetry.batteryPct,
+                    isCharging = telemetry.isCharging,
+                    thermalStatus = telemetry.thermalLabel,
+                ),
             )
-            state = parseResult(result, midiPath, filesDir)
-            state
+
+            // Sample AI.ptl tokens if active to break repetitive patterns
+            val ptlSeedHint = if (state.usePtlModel) {
+                val prompt = longArrayOf(1L, (bpm % 64).toLong(), (key.hashCode() and 0x3F).toLong())
+                val toks = PtlModelBridge.sampleTokens(
+                    context = context,
+                    promptTokens = prompt,
+                    maxNewTokens = 24,
+                    temperature = 0.94f,
+                    repPenalty = 1.20f,
+                )
+                if (toks.isNotEmpty()) toks.fold(17) { acc, t -> (acc * 31 + t) and 0x7FFFFFFF } else null
+            } else {
+                null
+            }
+
+            val midiPath = File(filesDir, "output_${System.currentTimeMillis()}.mid").absolutePath
+            val t = state.tools
+            val result = mobileCore.callAttr(
+                "generate_quick_studio",
+                mood, key, bpm, instrument, groove, safeDur.toFloat(), midiPath,
+                ptlSeedHint ?: (System.currentTimeMillis() % 900000).toInt(),
+                t.harmonicIntent,
+                t.emotionalArc,
+                t.counterpointEnabled,
+                t.vocalGuideEnabled,
+                t.coverStyle,
+                t.ambientMode,
+                t.loopStingerMode,
+                t.lyricsText,
+                t.explainWhyMode,
+            )
+            val next = parseResult(result, midiPath)
+            state = next
+            recordToRoom(context, midiPath, mood, key, bpm, instrument, groove, next)
+            next
         } catch (e: Exception) {
-            state = state.copy(isGenerating = false, lastError = e.message)
+            state = state.copy(isGenerating = false, lastError = "Lỗi: ${e.message ?: "Unknown"}")
             state
         }
     }
 
     suspend fun varyTrack(
+        context: Context,
         mood: String,
         key: String,
         bpm: Int,
@@ -94,7 +311,7 @@ class MusicViewModel : ViewModel() {
     ): MusicState = withContext(Dispatchers.Default) {
         try {
             val prev = state.lastMidiPath ?: return@withContext generateQuick(
-                mood, key, bpm, instrument, groove, durationSec, filesDir
+                context, mood, key, bpm, instrument, groove, durationSec, filesDir
             )
             state = state.copy(isGenerating = true, lastError = null, lastInfo = null)
             val outPath = File(filesDir, "varied_${System.currentTimeMillis()}.mid").absolutePath
@@ -102,15 +319,18 @@ class MusicViewModel : ViewModel() {
                 "vary_track",
                 prev, mood, key, bpm, instrument, groove, durationSec.toFloat(), outPath, variant
             )
-            state = parseResult(result, outPath, filesDir)
-            state
+            val next = parseResult(result, outPath)
+            state = next
+            recordToRoom(context, outPath, mood, key, bpm, instrument, groove, next)
+            next
         } catch (e: Exception) {
-            state = state.copy(isGenerating = false, lastError = e.message)
+            state = state.copy(isGenerating = false, lastError = "Lỗi: ${e.message ?: "Unknown"}")
             state
         }
     }
 
     suspend fun extendTrack(
+        context: Context,
         mood: String,
         key: String,
         bpm: Int,
@@ -121,7 +341,7 @@ class MusicViewModel : ViewModel() {
     ): MusicState = withContext(Dispatchers.Default) {
         try {
             val prev = state.lastMidiPath ?: return@withContext generateQuick(
-                mood, key, bpm, instrument, groove, addSec, filesDir
+                context, mood, key, bpm, instrument, groove, addSec, filesDir
             )
             state = state.copy(isGenerating = true, lastError = null, lastInfo = null)
             val outPath = File(filesDir, "extended_${System.currentTimeMillis()}.mid").absolutePath
@@ -130,10 +350,12 @@ class MusicViewModel : ViewModel() {
                 prev, mood, key, bpm, instrument, groove,
                 state.lastDuration.coerceAtLeast(8f), addSec.toFloat(), outPath
             )
-            state = parseResult(result, outPath, filesDir)
-            state
+            val next = parseResult(result, outPath)
+            state = next
+            recordToRoom(context, outPath, mood, key, bpm, instrument, groove, next)
+            next
         } catch (e: Exception) {
-            state = state.copy(isGenerating = false, lastError = e.message)
+            state = state.copy(isGenerating = false, lastError = "Lỗi: ${e.message ?: "Unknown"}")
             state
         }
     }
@@ -142,19 +364,30 @@ class MusicViewModel : ViewModel() {
         val midi = state.lastMidiPath ?: return@withContext state
         try {
             val summary = mobileCore.callAttr("get_mix_summary", midi)
-            val n = summary.asList().size
-            val parts = mutableListOf<String>()
-            for (i in 0 until n) {
-                val m = summary.callAttr("__getitem__", i)
-                val track = m.get("track")?.toString() ?: "?"
-                val vol = m.get("volume_cc7")?.toString() ?: "?"
-                val pan = m.get("pan_cc10")?.toString() ?: "?"
-                parts.add("$track: V$vol/P$pan")
+            val list = summary.asList()
+            val parsed = list.map { m ->
+                val name = m.dictString("track", default = "Track")
+                val vol = m.dictInt("volume_cc7", default = 96)
+                val pan = m.dictInt("pan_cc10", default = 64)
+                val n = m.dictInt("notes", default = 0)
+                val col = when (name.lowercase()) {
+                    "melody" -> StudioColors.TrackMelody
+                    "vocalguide" -> StudioColors.TrackVocalGuide
+                    "counter" -> StudioColors.TrackCounter
+                    "comp" -> StudioColors.TrackComp
+                    "bass" -> StudioColors.TrackBass
+                    "arp" -> StudioColors.TrackArp
+                    "pad" -> StudioColors.TrackPad
+                    "drums" -> StudioColors.TrackDrum
+                    else -> StudioColors.Primary
+                }
+                MixTrackUi(name.replaceFirstChar { it.uppercase() }, vol, pan, n, col)
             }
-            val text = parts.joinToString(" · ")
-            state = state.copy(lastInfo = "🎛️ $text", lastError = null)
+            if (parsed.isNotEmpty()) {
+                state = state.copy(mixTracks = parsed, lastError = null)
+            }
         } catch (e: Exception) {
-            state = state.copy(lastError = e.message)
+            state = state.copy(lastError = "Lỗi Mix: ${e.message}")
         }
         state
     }
@@ -163,16 +396,72 @@ class MusicViewModel : ViewModel() {
         val midi = state.lastMidiPath ?: return@withContext state
         try {
             val dna = mobileCore.callAttr("get_motif_dna_summary", midi)
-            val fp = dna.get("fingerprint")?.toString() ?: "?"
-            val len = dna.get("length")?.toString() ?: "?"
-            val inter = dna.get("intervals")?.toString() ?: "?"
+            val fp = dna.dictString("fingerprint", default = "")
+            val len = dna.dictInt("length", default = 0)
+            val beats = dna.dictFloat("total_beats", default = 0f)
+            val intervals = try {
+                dna.dictGet("intervals")?.asList()?.map { it.toInt() } ?: emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
             state = state.copy(
-                lastInfo = "🧬 DNA fp=$fp · len=$len · intervals=$inter",
+                dnaInfo = MotifDnaUi(fp, len, beats, intervals),
                 lastError = null,
             )
         } catch (e: Exception) {
-            state = state.copy(lastError = e.message)
+            state = state.copy(lastError = "Lỗi DNA: ${e.message}")
         }
         state
     }
+
+    suspend fun compareAB() = withContext(Dispatchers.Default) {
+        val a = state.prevMidiPath ?: return@withContext
+        val b = state.lastMidiPath ?: return@withContext
+        try {
+            val res = mobileCore.callAttr("ab_compare_tracks", a, b)
+            val summary = res.dictString("summary", default = "Done")
+            state = state.copy(tools = state.tools.copy(abCompareSummary = summary))
+        } catch (e: Exception) {
+            state = state.copy(lastError = "Lỗi A/B: ${e.message}")
+        }
+    }
+
+    suspend fun diffMidi() = withContext(Dispatchers.Default) {
+        val a = state.prevMidiPath ?: return@withContext
+        val b = state.lastMidiPath ?: return@withContext
+        try {
+            val res = mobileCore.callAttr("diff_midi_tracks", a, b)
+            val summary = res.dictString("summary", default = "Done")
+            state = state.copy(tools = state.tools.copy(midiDiffSummary = summary))
+        } catch (e: Exception) {
+            state = state.copy(lastError = "Lỗi MIDI Diff: ${e.message}")
+        }
+    }
+
+    suspend fun exportDashboardPng(filesDir: File) = withContext(Dispatchers.Default) {
+        try {
+            val out = File(filesDir, "learning_curve_${System.currentTimeMillis()}.png").absolutePath
+            val path = mobileCore.callAttr("export_learning_curve_png", out).toString()
+            state = state.copy(
+                tools = state.tools.copy(learningCurvePath = path),
+                lastInfo = "Đã xuất biểu đồ PNG",
+            )
+        } catch (e: Exception) {
+            state = state.copy(lastError = "Lỗi xuất PNG: ${e.message}")
+        }
+    }
+
+    suspend fun explainCurrentTrack(mood: String, key: String, bpm: Int, groove: String) =
+        withContext(Dispatchers.Default) {
+            val midi = state.lastMidiPath ?: return@withContext
+            try {
+                val text = mobileCore.callAttr(
+                    "explain_track_decisions",
+                    midi, mood, key, bpm, groove, state.tools.harmonicIntent, state.tools.emotionalArc
+                ).toString()
+                state = state.copy(tools = state.tools.copy(lastExplainText = text))
+            } catch (e: Exception) {
+                state = state.copy(lastError = "Lỗi Explain: ${e.message}")
+            }
+        }
 }
