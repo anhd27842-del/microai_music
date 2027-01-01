@@ -27,14 +27,14 @@ jobs:
           python-version: '3.10'
 
       - name: Download model + soundfont
-    run: |
-    mkdir -p app/src/main/assets
-    wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_lite_int8.ptl" \
-         -O app/src/main/assets/music_lite_int8.ptl
-    wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/TimGM6mb.sf2" \
-         -O app/src/main/assets/TimGM6mb.sf2
-    ls -lh app/src/main/assets/
-    
+        run: |
+          mkdir -p app/src/main/assets
+          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_lite_int8.ptl" \
+               -O app/src/main/assets/music_lite_int8.ptl
+          wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/TimGM6mb.sf2" \
+               -O app/src/main/assets/TimGM6mb.sf2
+          ls -lh app/src/main/assets/
+
       - name: Verify model size
         run: |
           SIZE=$(stat -c%s app/src/main/assets/music_lite_int8.ptl)
