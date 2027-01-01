@@ -1,8 +1,17 @@
-# Assets Directory (Offline Model & SoundFont)
+# Assets Directory (v23 Thin APK)
 
-Đặt 2 file nhị phân lớn vào thư mục này trước khi build APK:
+**Từ v23, APK chủ đích giữ NHẸ (~20MB).** Chỉ nên đặt vào đây:
 
-- `TimGM6mb.sf2` (~6 MB) — SoundFont GM cho TinySoundFont (`MidiPlayer.kt` sẽ copy ra `context.filesDir` ở lần chạy đầu).
-- `music_lite_int8.ptl` (~334 MB, tùy chọn) — Model đã lượng tử hoá (khi phát hành Play Store nên dùng **Play Asset Delivery** vì vượt giới hạn 150 MB của APK).
+- `TimGM6mb.sf2` (~6 MB) — SoundFont GM để máy nghe được ngay lần đầu
+  (GitHub Actions tự tải bằng link `resolve/main/`). `MidiPlayer.kt`/`AssetRegistry.kt`
+  sẽ copy ra `filesDir` khi cần.
 
-> **Lưu ý:** Không commit file nhị phân hàng trăm MB trực tiếp lên Git thường; hãy dùng Git LFS hoặc tải trong bước CI GitHub Actions.
+KHÔNG nhúng model vào assets nữa:
+
+- `music_int8_balanced.onnx` (~321MB) → người dùng tải trong app ở **📦 Trạm tài nguyên**,
+  lưu vào `/storage/emulated/0/music_model/models/` (qua SAF — gỡ app không mất file).
+- Bản `.ptl` cũ vẫn được `PtlModelBridge` nhận nếu người dùng tự chép vào
+  `music_model/models/` (không còn lib PyTorch Lite trong APK nhẹ — khi đó chế độ PTL báo rõ).
+
+> Nếu build bản nội bộ kèm model: chạy workflow "HeHe Thin APK" với checkbox
+> `embed_model` — APK >350MB, chỉ sideload, không lên Play Store (dùng Play Asset Delivery khi phát hành).

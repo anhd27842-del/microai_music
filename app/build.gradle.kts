@@ -14,8 +14,8 @@ android {
         applicationId = "com.microai.musicstudio"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "22.0.0"
+        versionCode = 23
+        versionName = "23.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -91,6 +91,16 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
 
-    // PyTorch Mobile Lite (.ptl) inference support
-    implementation("org.pytorch:pytorch_android_lite:1.13.1")
+    // PyTorch Mobile Lite (.ptl ~55MB native lib) ĐÃ GỠ theo GĐ3+4:
+    // model thật chuyển sang ONNX Runtime và KHÔNG nhúng APK — người dùng tải
+    // music_int8_balanced.onnx vào music_model/ qua Trạm tài nguyên 📦 trong app.
+    // PtlModelBridge vẫn giữ (nạp bằng reflection) cho máy tự chép file .ptl cũ.
+
+    // ONNX Runtime Android — suy luận music_int8_balanced.onnx (vocab 8256, 16L, dim1152)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.17.0")
+
+    // Trạm tài nguyên: tải model/soundfont + truy cập SAF music_model/
+    // (AssetDownloadManager dùng HttpURLConnection có sẵn để APK nhẹ ~20MB;
+    //  có thể thêm com.squareup.okhttp3:okhttp:4.12.0 nếu cần resume download)
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }
