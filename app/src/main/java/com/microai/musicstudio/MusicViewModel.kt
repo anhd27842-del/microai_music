@@ -124,11 +124,7 @@ class MusicViewModel : ViewModel() {
             )
             state = state.copy(isGenerating = true, lastError = null, lastInfo = null)
             val outPath = File(filesDir, "extended_${System.currentTimeMillis()}.mid").absolutePath
-            val result = mobileCore.callAttr(
-                "extend_track",
-                prev, mood, key, bpm, instrument, groove,
-                state.lastDuration.coerceAtLeast(8f), addSec.toFloat(), outPath
-            ).toJava(Map::class.java) as Map<*, *>
+            val result = mobileCore.callAttr("generate_quick", ...).asMap()
             state = parseResult(result, outPath, filesDir)
             state
         } catch (e: Exception) {
