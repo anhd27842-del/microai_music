@@ -5,18 +5,22 @@ import java.io.File
 import kotlin.math.exp
 import kotlin.random.Random
 
+data class PtlSampleResult(
+    val tokens: List<Int>,
+    val error: String? = null,
+)
+
 /**
- * Bridge for PyTorch Mobile Lite (.ptl) models (e.g., music_lite_int8.ptl).
+ * Cầu nối PyTorch Mobile Lite (.ptl) — ví dụ `music_lite_int8.ptl`.
  *
- * Uses reflection against `org.pytorch.LiteModuleLoader` so the project remains
- * resilient even if the `.ptl` asset is missing or running in a constrained environment.
- * Provides temperature + top-k + repetition-penalty sampling to eliminate repetitive loops.
+ * Khi người dùng chọn chế độ "AI Model (.ptl)", hệ thống BẮT BUỘC dùng model thật để sinh token.
+ * Nếu thiếu file model hoặc lỗi suy luận, sẽ trả về `error` rõ ràng thay vì âm thầm chạy Python thuần.
  */
 object PtlModelBridge {
     private const val ASSET_NAME = "music_lite_int8.ptl"
     private var moduleInstance: Any? = null
+    private var lastError: String? = null
     private var loadAttempted = false
-    private var cachedPath: String? = null
 
     fun modelFile(context: Context): File = File(context.filesDir, ASSET_NAME)
 
@@ -33,16 +37,15 @@ object PtlModelBridge {
     private fun copyAssetIfNeeded(context: Context): File? {
         val target = modelFile(context)
         if (target.exists() && target.length() > 1024L) {
-            cachedPath = target.absolutePath
             return target
         }
         return try {
             context.assets.open(ASSET_NAME).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
-            cachedPath = target.absolutePath
-            target
-        } catch (_: Exception) {
+            if (target.exists() && target.length() > 1024L) target else null
+        } catch (e: Exception) {
+            lastError = "Không thể chép $ASSET_NAME từ assets: ${e.message}"
             null
         }
     }
@@ -50,42 +53,64 @@ object PtlModelBridge {
     @Synchronized
     fun ensureLoaded(context: Context): Boolean {
         if (moduleInstance != null) return true
-        if (loadAttempted) return false
+        if (loadAttempted && lastError != null) return false
         loadAttempted = true
-        val file = copyAssetIfNeeded(context) ?: return false
+        lastError = null
+
+        val file = copyAssetIfNeeded(context)
+        if (file == null) {
+            lastError = lastError ?: "Không tìm thấy file $ASSET_NAME trong app/assets/"
+            return false
+        }
         return try {
             val loaderClass = Class.forName("org.pytorch.LiteModuleLoader")
             val loadMethod = loaderClass.getMethod("load", String::class.java)
             moduleInstance = loadMethod.invoke(null, file.absolutePath)
-            moduleInstance != null
-        } catch (_: Throwable) {
+            if (moduleInstance == null) {
+                lastError = "LiteModuleLoader trả về null khi nạp $ASSET_NAME"
+                false
+            } else {
+                true
+            }
+        } catch (t: Throwable) {
             moduleInstance = null
+            lastError = "Lỗi nạp PyTorch Lite ($ASSET_NAME): ${t.message ?: t.javaClass.simpleName}"
             false
         }
     }
 
+    fun getLastError(): String? = lastError
+
     fun statusLabel(context: Context): String = when {
-        moduleInstance != null -> "AI.ptl Loaded"
-        isModelAssetAvailable(context) -> "AI.ptl Ready"
-        else -> "Pure Python Engine"
+        moduleInstance != null -> "Đã nạp AI.ptl"
+        isModelAssetAvailable(context) -> "Sẵn sàng AI.ptl"
+        else -> "Thiếu AI.ptl"
     }
 
     /**
-     * Generates a diverse sequence of token IDs (or pitch/seed hints) using the `.ptl` model
-     * with temperature scaling, top-k filtering, and repetition penalty.
-     * Returns an empty list if `.ptl` is unavailable, allowing seamless fallback to Python.
+     * Bắt buộc suy luận token trực tiếp từ model `.ptl`.
+     * Không tự fallback sang Python nếu lỗi — trả về `PtlSampleResult(emptyList(), error)`.
      */
-    fun sampleTokens(
+    fun sampleTokensStrict(
         context: Context,
         promptTokens: LongArray,
-        maxNewTokens: Int = 32,
+        maxNewTokens: Int = 48,
         temperature: Float = 0.92f,
         topK: Int = 40,
-        repPenalty: Float = 1.18f,
+        repPenalty: Float = 1.20f,
         seed: Long = System.nanoTime(),
-    ): List<Int> {
-        if (!ensureLoaded(context)) return emptyList()
-        val module = moduleInstance ?: return emptyList()
+    ): PtlSampleResult {
+        if (!ensureLoaded(context)) {
+            return PtlSampleResult(
+                tokens = emptyList(),
+                error = lastError ?: "Không thể nạp AI Model ($ASSET_NAME)",
+            )
+        }
+        val module = moduleInstance ?: return PtlSampleResult(
+            tokens = emptyList(),
+            error = "AI Model chưa được khởi tạo",
+        )
+
         return try {
             val tensorClass = Class.forName("org.pytorch.Tensor")
             val iValueClass = Class.forName("org.pytorch.IValue")
@@ -101,7 +126,7 @@ object PtlModelBridge {
             val tokens = promptTokens.toMutableList()
             val generated = mutableListOf<Int>()
 
-            repeat(maxNewTokens.coerceIn(4, 128)) {
+            repeat(maxNewTokens.coerceIn(8, 128)) {
                 val win = tokens.takeLast(64).toLongArray()
                 val shape = longArrayOf(1L, win.size.toLong())
                 val inputTensor = fromLongArray.invoke(null, win, shape)
@@ -111,10 +136,12 @@ object PtlModelBridge {
                 val toTensor = outIValue?.javaClass?.getMethod("toTensor")
                 val outTensor = toTensor?.invoke(outIValue)
                 val dataMethod = outTensor?.javaClass?.getMethod("getDataAsFloatArray")
-                val logitsAll = dataMethod?.invoke(outTensor) as? FloatArray ?: return@repeat
-                if (logitsAll.isEmpty()) return@repeat
+                val logitsAll = dataMethod?.invoke(outTensor) as? FloatArray
+                    ?: throw IllegalStateException("Output model không phải FloatArray")
+                if (logitsAll.isEmpty()) {
+                    throw IllegalStateException("Model trả về logits rỗng")
+                }
 
-                // Take the last step's logits slice
                 val vocabGuess = if (win.isNotEmpty() && logitsAll.size % win.size == 0) {
                     logitsAll.size / win.size
                 } else {
@@ -123,7 +150,7 @@ object PtlModelBridge {
                 val start = (logitsAll.size - vocabGuess).coerceAtLeast(0)
                 val lastLogits = FloatArray(vocabGuess) { i -> logitsAll[start + i] }
 
-                // Apply repetition penalty for recent tokens
+                // Áp dụng repetition penalty chống lặp nốt
                 for (tok in tokens.takeLast(24)) {
                     val idx = tok.toInt()
                     if (idx in lastLogits.indices) {
@@ -139,9 +166,17 @@ object PtlModelBridge {
                 tokens.add(nextToken.toLong())
                 generated.add(nextToken)
             }
-            generated
-        } catch (_: Throwable) {
-            emptyList()
+
+            if (generated.isEmpty()) {
+                PtlSampleResult(emptyList(), "Model AI.ptl không sinh được token nào")
+            } else {
+                PtlSampleResult(generated, null)
+            }
+        } catch (t: Throwable) {
+            PtlSampleResult(
+                tokens = emptyList(),
+                error = "Lỗi suy luận AI.ptl: ${t.message ?: t.javaClass.simpleName}",
+            )
         }
     }
 

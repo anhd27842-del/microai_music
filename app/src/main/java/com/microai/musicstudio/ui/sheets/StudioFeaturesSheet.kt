@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.microai.musicstudio.ui.StudioColors
+import com.microai.musicstudio.ui.components.EngineModeSelector
 
 data class StudioToolsState(
     val harmonicIntent: String = "uplifting",
@@ -65,8 +66,11 @@ data class StudioToolsState(
 @Composable
 fun StudioFeaturesSheet(
     tools: StudioToolsState,
+    usePtlModel: Boolean,
+    ptlAssetAvailable: Boolean,
     hasTrack: Boolean,
     hasPrevTrack: Boolean,
+    onSelectEngineMode: (Boolean) -> Unit,
     onUpdateTools: (StudioToolsState) -> Unit,
     onShareMidi: () -> Unit,
     onCompareAB: () -> Unit,
@@ -93,14 +97,60 @@ fun StudioFeaturesSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "STUDIO LAB & OS",
+                text = "CÀI ĐẶT, PHÒNG LAB & HƯỚNG DẪN",
                 color = StudioColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 1.6.sp,
+                letterSpacing = 1.2.sp,
             )
 
-            // ---- OS Status Card (Battery / Thermal / WorkManager / Share) ----
+            // ---- Chọn nguồn sinh nhạc ----
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.SurfaceElevated)
+                    .border(1.dp, StudioColors.Border, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("NGUỒN SINH NHẠC", color = StudioColors.Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                EngineModeSelector(
+                    usePtlModel = usePtlModel,
+                    ptlAssetAvailable = ptlAssetAvailable,
+                    onSelectMode = onSelectEngineMode,
+                )
+                Text(
+                    text = if (usePtlModel) {
+                        "Đang chọn AI Model (.ptl): Bắt buộc sinh nốt trực tiếp từ file music_lite_int8.ptl. Nếu thiếu hoặc lỗi model, app sẽ báo lỗi chứ KHÔNG tự chuyển sang Python."
+                    } else {
+                        "Đang chọn Python thuần: Dùng thuật toán hoà âm & phối khí offline siêu nhanh, không cần file model nặng."
+                    },
+                    color = StudioColors.TextSecondary,
+                    fontSize = 10.sp,
+                )
+            }
+
+            // ---- HƯỚNG DẪN SỬ DỤNG ----
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.Secondary.copy(alpha = 0.08f))
+                    .border(1.dp, StudioColors.Secondary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text("HƯỚNG DẪN SỬ DỤNG NHANH", color = StudioColors.Secondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                GuideItem("1. Chọn nguồn nhạc", "Chọn 'AI Model (.ptl)' để chạy mô hình AI thật hoặc 'Python thuần' để tạo nhanh offline.")
+                GuideItem("2. Chỉnh thông số", "Bấm 5 chip trên đầu màn hình: Cảm xúc, Tông, Tốc độ BPM, Nhạc cụ và Nhịp điệu.")
+                GuideItem("3. Tạo & nghe nhạc", "Bấm 'SINH 8S'. Khi phát, thanh playhead chạy qua nốt nào sẽ phát ra hạt bụi sáng bay lên theo đúng màu của bè nhạc đó.")
+                GuideItem("4. Biến tấu & kéo dài", "'BIẾN TẤU' tạo phiên bản mới theo DNA giai điệu gốc. 'KÉO DÀI' nối thêm 8 giây.")
+                GuideItem("5. Phối âm & lưu", "Mở icon Mixer góc phải để chỉnh Âm lượng/Trái-Phải cho từng bè. Bấm 'LƯU MIDI' hoặc 'Chia sẻ MIDI' để xuất file.")
+                GuideItem("6. Ý nghĩa màu nốt", "Tím = Giai điệu · Hồng = Giọng hát · Xanh cyan = Bass · Xanh lá = Arp · Cam = Trống.")
+            }
+
+            // ---- Trạng thái thiết bị & OS Guard ----
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -110,74 +160,127 @@ fun StudioFeaturesSheet(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("DEVICE & OS GUARD", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text("BẢO VỆ THIẾT BỊ & CHIA SẺ", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text(
+                    text = "Tự theo dõi pin (BatteryManager) và nhiệt độ CPU. Khi máy nóng hoặc pin dưới 20%, app tự giảm độ dài sinh nhạc để bảo vệ máy.",
+                    color = StudioColors.TextMuted,
+                    fontSize = 10.sp,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    val batStr = tools.batteryPct?.let { "$it%${if (tools.isCharging) " ⚡" else ""}" } ?: "N/A"
-                    Text("Battery: $batStr", color = StudioColors.TextPrimary, fontSize = 11.sp)
+                    val batStr = tools.batteryPct?.let { "$it%${if (tools.isCharging) " (Đang sạc)" else ""}" } ?: "Không rõ"
+                    Text("Pin: $batStr", color = StudioColors.TextPrimary, fontSize = 11.sp)
                     val thColor = when (tools.thermalStatus) {
                         "NOMINAL", "LIGHT" -> StudioColors.Success
                         "MODERATE" -> StudioColors.Warning
                         else -> StudioColors.Error
                     }
-                    Text("Thermal: ${tools.thermalStatus}", color = thColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    val thVi = when (tools.thermalStatus) {
+                        "NOMINAL" -> "Mát mẻ"
+                        "LIGHT" -> "Ấm nhẹ"
+                        "MODERATE" -> "Hơi nóng"
+                        "SEVERE" -> "Nóng"
+                        else -> tools.thermalStatus
+                    }
+                    Text("Nhiệt độ: $thVi", color = thColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    SmallActionPill("Share MIDI", hasTrack, StudioColors.Secondary, Modifier.weight(1f), onShareMidi)
-                    SmallActionPill("Queue Charging Job", true, StudioColors.Primary, Modifier.weight(1f), onScheduleBackgroundJob)
+                    SmallActionPill("Chia sẻ MIDI", hasTrack, StudioColors.Secondary, Modifier.weight(1f), onShareMidi)
+                    SmallActionPill("Tạo nền khi sạc", true, StudioColors.Primary, Modifier.weight(1f), onScheduleBackgroundJob)
                 }
             }
 
-            // ---- #1 Harmonic Intent & #3 Emotional Arc ----
+            // ---- #1 Ý định hài hòa ----
             ChipSelectSection(
-                title = "#1 HARMONIC INTENT",
-                options = listOf("uplifting", "nostalgic", "tense", "dreamy", "resolving"),
+                title = "#1 Ý ĐỊNH HÀI HÒA",
+                note = "Định hướng màu sắc hợp âm cho cả bản nhạc (tươi sáng, hoài niệm, căng thẳng, mơ mộng, kết tròn).",
+                options = listOf(
+                    "uplifting" to "Tươi sáng",
+                    "nostalgic" to "Hoài niệm",
+                    "tense" to "Căng thẳng",
+                    "dreamy" to "Mơ mộng",
+                    "resolving" to "Trọn vẹn",
+                ),
                 selected = tools.harmonicIntent,
                 accent = StudioColors.Primary,
             ) { onUpdateTools(tools.copy(harmonicIntent = it)) }
 
+            // ---- #3 Cung cảm xúc ----
             ChipSelectSection(
-                title = "#3 EMOTIONAL ARC",
-                options = listOf("hero_journey", "rise", "fall", "wave", "flat"),
+                title = "#3 CUNG CẢM XÚC (ENERGY ARC)",
+                note = "Điều khiển độ mạnh nhẹ (cao trào) từ đầu tới cuối bài nhạc.",
+                options = listOf(
+                    "hero_journey" to "Cao trào giữa",
+                    "rise" to "Tăng dần",
+                    "fall" to "Lắng dần",
+                    "wave" to "Lượn sóng",
+                    "flat" to "Đều đặn",
+                ),
                 selected = tools.emotionalArc,
                 accent = StudioColors.Secondary,
             ) { onUpdateTools(tools.copy(emotionalArc = it)) }
 
-            // ---- #14 Cover Style Transfer & #22 Loop / Stinger ----
+            // ---- #14 Chuyển đổi phong cách cover ----
             ChipSelectSection(
-                title = "#14 COVER STYLE TRANSFER",
-                options = listOf("none", "lofi", "jazz", "rock", "edm", "orchestral", "acoustic"),
+                title = "#14 CHUYỂN PHONG CÁCH COVER",
+                note = "Đổi nhịp, độ swing, BPM và nhạc cụ theo thể loại chọn sẵn.",
+                options = listOf(
+                    "none" to "Giữ gốc",
+                    "lofi" to "Lo-fi",
+                    "jazz" to "Jazz",
+                    "rock" to "Rock",
+                    "edm" to "EDM",
+                    "orchestral" to "Giao hưởng",
+                    "acoustic" to "Acoustic",
+                ),
                 selected = tools.coverStyle,
                 accent = StudioColors.Warning,
             ) { onUpdateTools(tools.copy(coverStyle = it)) }
 
+            // ---- #22 Vòng lặp & Âm thanh ngắn ----
             ChipSelectSection(
-                title = "#22 FORMAT (FULL / LOOP / STINGER)",
-                options = listOf("full", "loop", "stinger"),
+                title = "#22 ĐỊNH DẠNG (BÀI ĐẦY ĐỦ / LOOP / STINGER)",
+                note = "Loop: cắt gọn chẵn ô nhịp để lặp liền mạch. Stinger: đoạn kết/nhấn ngắn dưới 8 phách.",
+                options = listOf(
+                    "full" to "Đầy đủ",
+                    "loop" to "Vòng lặp",
+                    "stinger" to "Đoạn ngắn",
+                ),
                 selected = tools.loopStingerMode,
                 accent = StudioColors.Success,
             ) { onUpdateTools(tools.copy(loopStingerMode = it)) }
 
-            // ---- #19 Multi-User Profiles ----
+            // ---- #19 Hồ sơ người dùng ----
             ChipSelectSection(
-                title = "#19 USER PROFILE",
-                options = listOf("default", "producer", "student", "ambient_creator"),
+                title = "#19 HỒ SƠ NGƯỜI DÙNG",
+                note = "Lưu lịch sử tạo nhạc riêng trong SQLite Room theo từng phong cách người dùng.",
+                options = listOf(
+                    "default" to "Mặc định",
+                    "producer" to "Producer",
+                    "student" to "Học tập",
+                    "ambient_creator" to "Ambient",
+                ),
                 selected = tools.activeProfile,
                 accent = StudioColors.TrackCounter,
             ) { onUpdateTools(tools.copy(activeProfile = it)) }
 
-            // ---- #20 Lyrics-Aware Melody ----
+            // ---- #20 Giai điệu nhận biết lời bài hát ----
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("#20 LYRICS-AWARE MELODY", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text("#20 GIAI ĐIỆU THEO LỜI BÀI HÁT", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text(
+                    text = "Nhập 1 câu lời bài hát để app điều chỉnh độ dài và điểm nhấn nốt theo số âm tiết.",
+                    color = StudioColors.TextMuted,
+                    fontSize = 10.sp,
+                )
                 OutlinedTextField(
                     value = lyricsInput,
                     onValueChange = {
                         lyricsInput = it
                         onUpdateTools(tools.copy(lyricsText = it))
                     },
-                    placeholder = { Text("Enter lyrics line for rhythmic melody...", color = StudioColors.TextMuted, fontSize = 11.sp) },
+                    placeholder = { Text("Ví dụ: Đêm nay mưa rơi bên hiên nhà...", color = StudioColors.TextMuted, fontSize = 11.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = StudioColors.Primary,
@@ -189,53 +292,79 @@ fun StudioFeaturesSheet(
                 )
             }
 
-            // ---- Toggles: #6, #11, #13, #23, #24, #25 ----
+            // ---- Các công tắc nâng cao có chú thích ----
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(StudioColors.SurfaceElevated)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                FeatureToggleRow("#6 AI Counterpoint Module", tools.counterpointEnabled) {
-                    onUpdateTools(tools.copy(counterpointEnabled = it))
-                }
-                FeatureToggleRow("#13 Vocal Guide Track", tools.vocalGuideEnabled) {
-                    onUpdateTools(tools.copy(vocalGuideEnabled = it))
-                }
-                FeatureToggleRow("#23 Ambient Mode", tools.ambientMode) {
-                    onUpdateTools(tools.copy(ambientMode = it))
-                }
-                FeatureToggleRow("#24 Explain-Why Mode", tools.explainWhyMode) {
-                    onUpdateTools(tools.copy(explainWhyMode = it))
-                }
-                FeatureToggleRow("#25 Privacy Mode (Offline-only)", tools.privacyMode) {
-                    onUpdateTools(tools.copy(privacyMode = it, cloudOffload = if (it) false else tools.cloudOffload))
-                }
-                FeatureToggleRow("#11 Cloud Offload (when online)", tools.cloudOffload) {
-                    onUpdateTools(tools.copy(cloudOffload = it, privacyMode = if (it) false else tools.privacyMode))
-                }
+                FeatureToggleRow(
+                    title = "#6 AI Đối âm riêng",
+                    note = "Tạo thêm bè phụ đi ngược chiều giai điệu chính cho bản nhạc dày hơn.",
+                    checked = tools.counterpointEnabled,
+                ) { onUpdateTools(tools.copy(counterpointEnabled = it)) }
+
+                FeatureToggleRow(
+                    title = "#13 Bè hướng dẫn giọng hát",
+                    note = "Thêm track VocalGuide dịu nhẹ kèm chỗ lấy hơi giúp dễ hát theo.",
+                    checked = tools.vocalGuideEnabled,
+                ) { onUpdateTools(tools.copy(vocalGuideEnabled = it)) }
+
+                FeatureToggleRow(
+                    title = "#23 Chế độ môi trường (Ambient)",
+                    note = "Bỏ tiếng trống, kéo dài nốt êm ái phù hợp thư giãn, ngủ, học bài.",
+                    checked = tools.ambientMode,
+                ) { onUpdateTools(tools.copy(ambientMode = it)) }
+
+                FeatureToggleRow(
+                    title = "#24 Giải thích lý do chọn nốt",
+                    note = "Hiển thị lời giải thích tiếng Việt vì sao AI chọn tông, nhịp và cấu trúc đó.",
+                    checked = tools.explainWhyMode,
+                ) { onUpdateTools(tools.copy(explainWhyMode = it)) }
+
+                FeatureToggleRow(
+                    title = "#25 Chế độ riêng tư (Offline)",
+                    note = "Khoá hoàn toàn gửi dữ liệu ra ngoài, chỉ xử lý nội bộ trên điện thoại.",
+                    checked = tools.privacyMode,
+                ) { onUpdateTools(tools.copy(privacyMode = it, cloudOffload = if (it) false else tools.cloudOffload)) }
+
+                FeatureToggleRow(
+                    title = "#11 Giảm tải đám mây",
+                    note = "Cho phép xếp hàng tác vụ nặng nếu sau này kết nối máy chủ riêng.",
+                    checked = tools.cloudOffload,
+                ) { onUpdateTools(tools.copy(cloudOffload = it, privacyMode = if (it) false else tools.privacyMode)) }
             }
 
-            // ---- Tools Actions: #7 A/B Compare, #16 MIDI Diff, #18 PNG Dashboard, #24 Explain ----
+            // ---- Công cụ phân tích nhanh ----
+            Text("CÔNG CỤ SO SÁNH & PHÂN TÍCH", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SmallActionPill("#7 A/B Compare", hasPrevTrack && hasTrack, StudioColors.Primary, onClick = onCompareAB)
-                SmallActionPill("#16 MIDI Diff", hasPrevTrack && hasTrack, StudioColors.Secondary, onClick = onDiffMidi)
-                SmallActionPill("#18 Learning PNG", true, StudioColors.Success, onClick = onExportDashboardPng)
-                SmallActionPill("#24 Explain", hasTrack, StudioColors.Warning, onClick = onExplainCurrent)
+                SmallActionPill("#7 So sánh A/B", hasPrevTrack && hasTrack, StudioColors.Primary, onClick = onCompareAB)
+                SmallActionPill("#16 So sánh MIDI", hasPrevTrack && hasTrack, StudioColors.Secondary, onClick = onDiffMidi)
+                SmallActionPill("#18 Xuất biểu đồ PNG", true, StudioColors.Success, onClick = onExportDashboardPng)
+                SmallActionPill("#24 Giải thích bài", hasTrack, StudioColors.Warning, onClick = onExplainCurrent)
             }
 
-            // ---- Dynamic outputs ----
-            tools.abCompareSummary?.let { InfoBox("A/B COMPARE", it, StudioColors.Primary) }
-            tools.midiDiffSummary?.let { InfoBox("MIDI DIFF", it, StudioColors.Secondary) }
-            tools.lastExplainText?.let { InfoBox("EXPLAIN-WHY", it, StudioColors.Warning) }
-            tools.learningCurvePath?.let { InfoBox("DASHBOARD PNG", "Saved: $it", StudioColors.Success) }
+            tools.abCompareSummary?.let { InfoBox("KẾT QUẢ SO SÁNH A/B", it, StudioColors.Primary) }
+            tools.midiDiffSummary?.let { InfoBox("KHÁC BIỆT MIDI", it, StudioColors.Secondary) }
+            tools.lastExplainText?.let { InfoBox("GIẢI THÍCH LÝ DO", it, StudioColors.Warning) }
+            tools.learningCurvePath?.let { InfoBox("ĐÃ XUẤT BIỂU ĐỒ PNG", "Đường dẫn: $it", StudioColors.Success) }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
         }
+    }
+}
+
+@Composable
+private fun GuideItem(title: String, detail: String) {
+    Column {
+        Text(title, color = StudioColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(detail, color = StudioColors.TextSecondary, fontSize = 10.sp)
     }
 }
 
@@ -243,29 +372,31 @@ fun StudioFeaturesSheet(
 @Composable
 private fun ChipSelectSection(
     title: String,
-    options: List<String>,
+    note: String,
+    options: List<Pair<String, String>>,
     selected: String,
     accent: Color,
     onSelect: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text(note, color = StudioColors.TextMuted, fontSize = 10.sp)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            options.forEach { opt ->
-                val isSel = opt == selected
+            options.forEach { (value, label) ->
+                val isSel = value == selected
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (isSel) accent.copy(alpha = 0.22f) else StudioColors.SurfaceElevated)
                         .border(1.dp, if (isSel) accent else StudioColors.Border, RoundedCornerShape(14.dp))
-                        .clickable { onSelect(opt) }
+                        .clickable { onSelect(value) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(
-                        text = opt,
+                        text = label,
                         color = if (isSel) accent else StudioColors.TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
@@ -278,18 +409,22 @@ private fun ChipSelectSection(
 
 @Composable
 private fun FeatureToggleRow(
-    label: String,
+    title: String,
+    note: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = StudioColors.TextPrimary, fontSize = 12.sp)
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, color = StudioColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(note, color = StudioColors.TextMuted, fontSize = 10.sp)
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

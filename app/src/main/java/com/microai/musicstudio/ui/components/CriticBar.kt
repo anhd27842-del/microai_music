@@ -56,7 +56,7 @@ fun CriticBar(
         MetricChip(color = scoreColor, text = scoreText) {
             AwardBadgeIcon(color = scoreColor, size = 13.dp)
         }
-        MetricChip(color = StudioColors.Primary, text = if (notes > 0) "$notes n" else "—") {
+        MetricChip(color = StudioColors.Primary, text = if (notes > 0) "$notes nốt" else "—") {
             MusicNoteMiniIcon(color = StudioColors.Primary, size = 13.dp)
         }
         MetricChip(

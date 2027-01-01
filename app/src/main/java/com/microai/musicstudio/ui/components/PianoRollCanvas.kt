@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +18,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,9 +39,10 @@ import androidx.compose.ui.unit.sp
 import com.microai.musicstudio.ui.StudioColors
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.random.Random
 
 /**
- * Lightweight note item parsed directly from Python / MIDI for native Canvas rendering.
+ * Dữ liệu nốt nhẹ lấy trực tiếp từ Python/MIDI để vẽ bằng Canvas native.
  */
 data class PianoNote(
     val start: Float,
@@ -45,6 +51,17 @@ data class PianoNote(
     val velocity: Int,
     val trackName: String,
     val isDrum: Boolean = false,
+)
+
+private data class DustParticle(
+    var nx: Float,      // tọa độ chuẩn hóa 0..1 trong vùng plot
+    var ny: Float,      // tọa độ chuẩn hóa 0..1 trong vùng plot
+    var vx: Float,      // tốc độ trôi ngang
+    var vy: Float,      // tốc độ bay lên (âm)
+    var radius: Float,  // kích thước hạt
+    var life: Float,    // 1f -> 0f
+    var decay: Float,   // tốc độ tan
+    val color: Color,
 )
 
 private fun trackColor(name: String, isDrum: Boolean): Color {
@@ -62,9 +79,10 @@ private fun trackColor(name: String, isDrum: Boolean): Color {
 }
 
 /**
- * Native Compose Piano Roll Canvas — replaces WebView completely.
- * Eliminates the black loading gap and renders crisp MIDI notes with track colors,
- * pitch/beat grids, animated generating shimmer, and active playhead glow.
+ * PianoRollCanvas native thay thế WebView:
+ * - Grid cao độ mờ 10%, grid nhịp mờ hơn.
+ * - Màu sắc riêng theo từng track.
+ * - Hiệu ứng BỤI MÀU BAY LÊN mỗi khi playhead chạy ngang qua nốt nhạc!
  */
 @Composable
 fun PianoRollCanvas(
@@ -97,6 +115,86 @@ fun PianoRollCanvas(
         label = "idleWave",
     )
 
+    // Hệ thống hạt bụi màu bay lên
+    val particles = remember { mutableStateListOf<DustParticle>() }
+    val triggeredIndices = remember(notes) { mutableSetOf<Int>() }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    // Reset danh sách nốt đã phát bụi khi bắt đầu phát lại từ đầu
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            triggeredIndices.clear()
+        }
+    }
+
+    // Sinh hạt bụi màu khi playhead quét qua từng nốt
+    LaunchedEffect(isPlaying, playProgress, notes, totalBeats) {
+        if (!isPlaying || notes.isEmpty()) return@LaunchedEffect
+        val beats = max(8f, totalBeats)
+        val currentBeat = playProgress.coerceIn(0f, 1f) * beats
+        val melodicPitches = notes.filter { !it.isDrum }.map { it.pitch }
+        val pMin = (melodicPitches.minOrNull() ?: 48) - 2
+        val pMax = (melodicPitches.maxOrNull() ?: 84) + 2
+        val pSpan = max(12, pMax - pMin).toFloat()
+
+        notes.forEachIndexed { idx, n ->
+            if (idx !in triggeredIndices && currentBeat >= n.start && currentBeat <= n.start + max(0.3f, n.duration)) {
+                triggeredIndices.add(idx)
+                val baseColor = trackColor(n.trackName, n.isDrum)
+                val nx = ((n.start + n.duration * 0.15f) / beats).coerceIn(0f, 1f)
+                val ny = if (n.isDrum) {
+                    (0.92f - ((n.pitch % 5) * 0.03f)).coerceIn(0.75f, 0.96f)
+                } else {
+                    (1f - ((n.pitch - pMin) / pSpan)).coerceIn(0.06f, 0.94f)
+                }
+                val burst = if (n.isDrum) 4 else 6
+                repeat(burst) {
+                    particles.add(
+                        DustParticle(
+                            nx = nx + (Random.nextFloat() - 0.5f) * 0.025f,
+                            ny = ny + (Random.nextFloat() - 0.5f) * 0.02f,
+                            vx = (Random.nextFloat() - 0.5f) * 0.06f,
+                            vy = -(0.14f + Random.nextFloat() * 0.22f), // bay lên trên
+                            radius = 2.0f + Random.nextFloat() * 3.8f,
+                            life = 1.0f,
+                            decay = 0.95f + Random.nextFloat() * 0.85f,
+                            color = baseColor,
+                        )
+                    )
+                }
+            }
+        }
+        // Giới hạn tối đa 220 hạt để giữ 60 FPS mượt mà
+        if (particles.size > 220) {
+            val dropCount = particles.size - 220
+            repeat(dropCount) { particles.removeAt(0) }
+        }
+    }
+
+    // Vòng lặp cập nhật vật lý hạt bụi mỗi frame
+    LaunchedEffect(isPlaying, particles.isNotEmpty()) {
+        var lastNs = 0L
+        while (isPlaying || particles.isNotEmpty()) {
+            withFrameNanos { now ->
+                val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) / 1_000_000_000f).coerceIn(0.005f, 0.05f)
+                lastNs = now
+                var i = particles.size - 1
+                while (i >= 0) {
+                    val p = particles[i]
+                    p.nx += p.vx * dt
+                    p.ny += p.vy * dt
+                    p.vy *= 0.985f // giảm tốc nhẹ như bụi lơ lửng
+                    p.life -= p.decay * dt
+                    if (p.life <= 0f || p.ny < -0.05f) {
+                        particles.removeAt(i)
+                    }
+                    i--
+                }
+                frameTick = now
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -105,6 +203,8 @@ fun PianoRollCanvas(
             .border(1.dp, StudioColors.Border.copy(alpha = 0.7f), shape),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Đọc frameTick để Canvas vẽ lại mượt mỗi frame khi có bụi
+            val _tick = frameTick
             val w = size.width
             val h = size.height
             val padL = 10.dp.toPx()
@@ -114,7 +214,7 @@ fun PianoRollCanvas(
             val plotW = max(10f, w - padL - padR)
             val plotH = max(10f, h - padT - padB)
 
-            // 1. Horizontal pitch grid (10% opacity)
+            // 1. Lưới ngang cao độ (10% opacity)
             val rows = 12
             for (r in 0..rows) {
                 val y = padT + (r.toFloat() / rows) * plotH
@@ -126,7 +226,7 @@ fun PianoRollCanvas(
                 )
             }
 
-            // 2. Vertical beat grid (subtler)
+            // 2. Lưới dọc nhịp
             val beats = max(8f, totalBeats)
             val barCount = max(4, (beats / 4f).toInt())
             val totalGrid = barCount * 4
@@ -142,7 +242,6 @@ fun PianoRollCanvas(
             }
 
             if (isGenerating) {
-                // Smooth animated purple/cyan sweep while generating
                 val sweepCenter = padL + shimmerX * plotW
                 drawRect(
                     brush = Brush.horizontalGradient(
@@ -158,7 +257,6 @@ fun PianoRollCanvas(
                     topLeft = Offset(padL, padT),
                     size = Size(plotW, plotH),
                 )
-                // Animated phantom note bars
                 for (i in 0 until 14) {
                     val nx = padL + ((i * 0.072f) % 0.94f) * plotW
                     val nyFrac = 0.22f + 0.52f * ((sin(idleWave + i * 0.7f) + 1f) / 2f)
@@ -173,7 +271,6 @@ fun PianoRollCanvas(
                     )
                 }
             } else if (notes.isEmpty()) {
-                // Subtle animated preview pattern inviting user to tap "Sinh 8s"
                 for (i in 0 until 10) {
                     val nx = padL + (i / 10f) * plotW * 0.9f + plotW * 0.03f
                     val nyFrac = 0.28f + 0.44f * ((sin(idleWave * 0.6f + i * 0.9f) + 1f) / 2f)
@@ -186,7 +283,6 @@ fun PianoRollCanvas(
                     )
                 }
             } else {
-                // 3. Draw actual MIDI notes
                 val melodicPitches = notes.filter { !it.isDrum }.map { it.pitch }
                 val pMin = (melodicPitches.minOrNull() ?: 48) - 2
                 val pMax = (melodicPitches.maxOrNull() ?: 84) + 2
@@ -194,9 +290,9 @@ fun PianoRollCanvas(
                 val noteRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                 val currentBeat = if (isPlaying) playProgress * beats else -1f
 
-                // Drums first at bottom strip
-                val drumNotes = notes.filter { it.isDrum }
-                for (n in drumNotes) {
+                // Drums
+                for (n in notes) {
+                    if (!n.isDrum) continue
                     val x = padL + (n.start / beats) * plotW
                     val nw = max(3f, (n.duration / beats) * plotW)
                     val y = padT + plotH - 6.dp.toPx() - ((n.pitch % 5) * 3.dp.toPx())
@@ -222,9 +318,8 @@ fun PianoRollCanvas(
                     val alpha = if (active) 1.0f else (n.velocity / 127f).coerceIn(0.42f, 0.94f)
 
                     if (active) {
-                        // Soft glow halo for currently playing note
                         drawRoundRect(
-                            color = baseColor.copy(alpha = 0.42f),
+                            color = baseColor.copy(alpha = 0.48f),
                             topLeft = Offset(x - 2.dp.toPx(), y - 2.dp.toPx()),
                             size = Size(nw + 4.dp.toPx(), noteH + 4.dp.toPx()),
                             cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
@@ -239,7 +334,27 @@ fun PianoRollCanvas(
                     )
                 }
 
-                // 4. Active playhead line
+                // 3. Vẽ hiệu ứng BỤI MÀU bay lên trên theo màu từng nốt
+                for (p in particles) {
+                    val px = padL + p.nx * plotW
+                    val py = padT + p.ny * plotH
+                    val alpha = p.life.coerceIn(0f, 1f)
+                    val r = p.radius * (0.45f + 0.55f * alpha)
+                    // Lớp quầng sáng mềm
+                    drawCircle(
+                        color = p.color.copy(alpha = alpha * 0.35f),
+                        radius = r * 2.1f,
+                        center = Offset(px, py),
+                    )
+                    // Lõi hạt bụi sáng
+                    drawCircle(
+                        color = p.color.copy(alpha = alpha * 0.95f),
+                        radius = r,
+                        center = Offset(px, py),
+                    )
+                }
+
+                // 4. Vạch playhead đang phát
                 if (isPlaying) {
                     val px = padL + playProgress.coerceIn(0f, 1f) * plotW
                     drawLine(
@@ -258,7 +373,7 @@ fun PianoRollCanvas(
             }
         }
 
-        // Top overlay label & track legend
+        // Nhãn góc trên + chú thích màu track tiếng Việt
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -268,25 +383,25 @@ fun PianoRollCanvas(
         ) {
             Text(
                 text = when {
-                    isGenerating -> "COMPOSING..."
-                    notes.isEmpty() -> "PIANO ROLL  ·  READY"
-                    else -> "PIANO ROLL  ·  $bpm BPM  ·  ${notes.size} NOTES"
+                    isGenerating -> "ĐANG SÁNG TÁC..."
+                    notes.isEmpty() -> "PIANO ROLL  ·  SẴN SÀNG"
+                    else -> "PIANO ROLL  ·  $bpm BPM  ·  ${notes.size} NỐT"
                 },
                 color = if (isGenerating) StudioColors.Secondary else StudioColors.TextMuted,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp,
+                letterSpacing = 0.8.sp,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                LegendDot("Mel", StudioColors.TrackMelody)
+                LegendDot("Giai điệu", StudioColors.TrackMelody)
                 LegendDot("Bass", StudioColors.TrackBass)
-                LegendDot("Drum", StudioColors.TrackDrum)
+                LegendDot("Trống", StudioColors.TrackDrum)
             }
         }
 
         if (notes.isEmpty() && !isGenerating) {
             Text(
-                text = "Tap Generate to compose",
+                text = "Bấm \"SINH 8S\" để bắt đầu tạo nhạc",
                 color = StudioColors.TextMuted,
                 fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.Center),

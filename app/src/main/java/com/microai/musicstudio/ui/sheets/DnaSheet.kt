@@ -60,14 +60,18 @@ fun DnaSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "MOTIF DNA",
+                text = "DNA GIAI ĐIỆU (MOTIF)",
                 color = StudioColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 1.6.sp,
+                letterSpacing = 1.4.sp,
+            )
+            Text(
+                text = "Ghi chú: DNA là dấu vân tay giai điệu gồm chuỗi quãng nhảy giữa các nốt. Dùng DNA để tạo biến thể giữ chất nhạc gốc mà không bị lặp.",
+                color = StudioColors.TextSecondary,
+                fontSize = 11.sp,
             )
 
-            // Fingerprint card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -81,11 +85,11 @@ fun DnaSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("FINGERPRINT", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
-                    Text("${dna.length} notes · ${"%.1f".format(dna.totalBeats)} beats", color = StudioColors.Secondary, fontSize = 10.sp)
+                    Text("MÃ VÂN TAY", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                    Text("${dna.length} nốt · ${"%.1f".format(dna.totalBeats)} phách", color = StudioColors.Secondary, fontSize = 10.sp)
                 }
                 Text(
-                    text = dna.fingerprint.ifBlank { "No track analyzed yet" },
+                    text = dna.fingerprint.ifBlank { "Chưa có bản nhạc nào được phân tích" },
                     color = StudioColors.Primary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
@@ -93,7 +97,6 @@ fun DnaSheet(
                 )
             }
 
-            // Contour sparkline drawn with Canvas
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -102,7 +105,7 @@ fun DnaSheet(
                     .border(1.dp, StudioColors.Border, RoundedCornerShape(12.dp))
                     .padding(12.dp),
             ) {
-                Text("INTERVAL CONTOUR", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
+                Text("ĐƯỜNG CONG QUÃNG NỐT", color = StudioColors.TextMuted, fontSize = 10.sp, letterSpacing = 1.sp)
                 Spacer(Modifier.height(6.dp))
                 IntervalContourGraph(
                     intervals = dna.intervals,
@@ -112,14 +115,13 @@ fun DnaSheet(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (dna.intervals.isEmpty()) "—" else dna.intervals.joinToString("  "),
+                    text = if (dna.intervals.isEmpty()) "—" else "Chênh lệch nửa cung: " + dna.intervals.joinToString("  "),
                     color = StudioColors.TextSecondary,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                 )
             }
 
-            // Action button: vary by DNA
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

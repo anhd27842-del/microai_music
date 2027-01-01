@@ -316,6 +316,35 @@ def generate_quick(mood: str = "thư giãn", key: str = "C", bpm: int = 100,
     }
 
 
+def _tokens_to_melody_notes(model_tokens: List[int], spec: MusicSpec, total_beats: float) -> List[Tuple[float, float, int, int]]:
+    """Chuyển trực tiếp chuỗi token từ model AI.ptl thành giai điệu theo thang âm & nhịp."""
+    from .constants import SCALES
+
+    scale_pcs = SCALES.get(getattr(spec, "scale_type", "major"), [0, 2, 4, 5, 7, 9, 11])
+    root = int(getattr(spec, "root_pitch", 60))
+    # Tạo 2 quãng tám khả dụng theo key/scale
+    palette = sorted({root - 12 + pc for pc in scale_pcs} | {root + pc for pc in scale_pcs} | {root + 12 + pc for pc in scale_pcs})
+    palette = [p for p in palette if 50 <= p <= 81] or [60, 62, 64, 65, 67, 69, 71, 72]
+
+    dur_choices = [0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.5]
+    notes: List[Tuple[float, float, int, int]] = []
+    cur_beat = 0.0
+    i = 0
+    while cur_beat < total_beats - 0.2 and i < max(len(model_tokens), 16):
+        tok = abs(int(model_tokens[i % len(model_tokens)]))
+        pitch = palette[tok % len(palette)]
+        dur = dur_choices[(tok // 7 + i) % len(dur_choices)]
+        if cur_beat + dur > total_beats:
+            dur = max(0.25, total_beats - cur_beat)
+        vel = 72 + (tok % 44)
+        notes.append((round(cur_beat, 3), round(dur, 3), pitch, vel))
+        # Cho phép nghỉ nhẹ sau mỗi vài nốt
+        gap = 0.25 if (tok % 9 == 0) else 0.0
+        cur_beat += dur + gap
+        i += 1
+    return notes
+
+
 def generate_quick_studio(
     mood: str = "thư giãn",
     key: str = "C",
@@ -334,9 +363,14 @@ def generate_quick_studio(
     loop_stinger_mode: str = "full",
     lyrics_text: str = "",
     explain_why: bool = False,
+    model_tokens: Optional[List[int]] = None,
+    engine_mode: str = "python",
 ) -> Dict:
-    """Extended mobile wrapper integrating the 16 Studio Lab features cleanly."""
+    """Extended mobile wrapper: hỗ trợ bắt buộc dùng token AI.ptl khi engine_mode='ptl'."""
     from . import studio_features as sf
+    from .harmony_engine import HarmonyEngine
+    from .quality_gate import QualityGate
+    from .structure_engine import StructureEngine
 
     spec = _build_spec_from_params(mood, key, bpm, instrument, groove, duration_sec, seed=seed)
     sf.apply_harmonic_intent(spec, harmonic_intent)
@@ -345,12 +379,33 @@ def generate_quick_studio(
     spec.use_counter_melody = bool(counterpoint_enabled)
 
     out_path = str(midi_path or Path(f"./output_{spec.seed}.mid"))
-    res = MusicPipeline.run(spec, out_path, fallback=True, mp3=False, verbose=False)
 
-    # Apply post-processing tracks (#3, #6, #13, #20, #22, #23)
-    md = read_midi(out_path)
-    tracks = list(res.tracks)
-    total_beats = float(md.length_beats) if md else (spec.duration_sec * spec.bpm / 60.0)
+    use_ptl = str(engine_mode).lower() == "ptl"
+    if use_ptl:
+        if not model_tokens or len(model_tokens) < 4:
+            raise ValueError("Chế độ AI Model (.ptl) yêu cầu token hợp lệ từ model. Không tự chuyển về Python thuần.")
+        total_beats_target = max(8.0, spec.duration_sec * spec.bpm / 60.0)
+        melody = _tokens_to_melody_notes(list(model_tokens), spec, total_beats_target)
+        structure = StructureEngine.build(spec)
+        harmony = HarmonyEngine.build_plan(spec, structure.spans, melody, rng=random.Random(spec.seed))
+        rep = QualityGate.evaluate(melody, spec, harmony, structure)
+        tracks = list(Arranger.build(spec, melody, harmony, structure, rng=random.Random(spec.seed)))
+        if not tracks:
+            from .midi_io import Track
+            tr = Track("Melody", 0, 0)
+            tr.notes = melody
+            tracks = [tr]
+        else:
+            tracks[0].notes = melody
+        score_val = float(rep.total)
+        verdict_val = rep.verdict
+    else:
+        res = MusicPipeline.run(spec, out_path, fallback=True, mp3=False, verbose=False)
+        tracks = list(res.tracks)
+        score_val = float(res.score)
+        verdict_val = res.report.verdict
+
+    total_beats = max((n[0] + n[1] for tr in tracks for n in tr.notes), default=(spec.duration_sec * spec.bpm / 60.0))
 
     if tracks:
         mel_track = tracks[0]
@@ -380,14 +435,15 @@ def generate_quick_studio(
     )
     return {
         "midi_path": out_path,
-        "score": round(float(res.score), 1),
-        "notes": int(md.n_notes if md else len(res.notes)),
+        "score": round(score_val, 1),
+        "notes": int(md.n_notes if md else sum(len(t.notes) for t in tracks)),
         "duration": total_dur,
         "total_beats": out_beats,
-        "verdict": res.report.verdict,
+        "verdict": verdict_val,
         "groove": GrooveLibrary.auto_pick(spec),
         "tracks": len(tracks),
         "seed": spec.seed,
+        "engine_used": "AI.ptl" if use_ptl else "Python",
         "piano_roll_notes": pr_notes,
         "explain": explain,
     }

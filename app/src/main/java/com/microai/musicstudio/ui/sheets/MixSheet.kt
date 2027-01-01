@@ -35,6 +35,18 @@ data class MixTrackUi(
     val color: Color = StudioColors.Primary,
 )
 
+private fun trackNoteVi(name: String): String = when (name.lowercase()) {
+    "melody" -> "Giai điệu chính — nên giữ âm lượng nổi nhất."
+    "vocalguide" -> "Bè hướng dẫn giọng hát — giúp dễ bắt nhịp hát theo."
+    "counter" -> "Bè đối âm — chạy ngược chiều để bản nhạc dày hơn."
+    "comp" -> "Hợp âm đệm — giữ nền hoà âm cho bài nhạc."
+    "bass" -> "Âm trầm (Bass) — tạo độ chắc & nhịp sâu."
+    "arp" -> "Rải hợp âm (Arpeggio) — tạo chuyển động mềm."
+    "pad" -> "Nền không gian (Pad) — làm ấm và đầy hậu cảnh."
+    "drums" -> "Bộ trống — giữ tiết tấu (kick/snare/hi-hat)."
+    else -> "Bè phối nhạc bổ sung."
+}
+
 fun defaultMixTracks(): List<MixTrackUi> = listOf(
     MixTrackUi("Melody", 112, 64, color = StudioColors.TrackMelody),
     MixTrackUi("Counter", 82, 46, color = StudioColors.TrackCounter),
@@ -68,14 +80,14 @@ fun MixSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "MIXER CONSOLE",
+                text = "BÀN PHỐI ÂM (MIXER)",
                 color = StudioColors.TextPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 1.6.sp,
+                letterSpacing = 1.4.sp,
             )
             Text(
-                text = "Volume (CC7) & Stereo Pan (CC10) for each track",
+                text = "Kéo thanh Âm lượng (CC7) từ 0–127 và Trái/Phải (Pan CC10: 0 = trái, 64 = giữa, 127 = phải).",
                 color = StudioColors.TextSecondary,
                 fontSize = 11.sp,
             )
@@ -112,14 +124,20 @@ fun MixSheet(
                             )
                         }
                         Text(
-                            text = "V${tr.volume} · P${tr.pan}" + if (tr.notes > 0) " · ${tr.notes}n" else "",
+                            text = "Âm ${tr.volume} · Pan ${tr.pan}" + if (tr.notes > 0) " · ${tr.notes} nốt" else "",
                             color = StudioColors.TextSecondary,
                             fontSize = 10.sp,
                         )
                     }
+                    Text(
+                        text = trackNoteVi(tr.name),
+                        color = StudioColors.TextMuted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                    )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("VOL", color = StudioColors.TextMuted, fontSize = 9.sp, modifier = Modifier.padding(end = 6.dp))
+                        Text("Âm lượng", color = StudioColors.TextMuted, fontSize = 9.sp, modifier = Modifier.padding(end = 6.dp))
                         Slider(
                             value = tr.volume.toFloat(),
                             onValueChange = { onVolumeChange(tr.name, it.toInt()) },
@@ -133,7 +151,7 @@ fun MixSheet(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("PAN", color = StudioColors.TextMuted, fontSize = 9.sp, modifier = Modifier.padding(end = 6.dp))
+                        Text("Trái/Phải", color = StudioColors.TextMuted, fontSize = 9.sp, modifier = Modifier.padding(end = 6.dp))
                         Slider(
                             value = tr.pan.toFloat(),
                             onValueChange = { onPanChange(tr.name, it.toInt()) },

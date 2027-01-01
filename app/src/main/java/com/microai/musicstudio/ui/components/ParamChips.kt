@@ -139,9 +139,9 @@ fun ParamChipsGrid(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            StudioFilterChip("Mood", mood, moods, Modifier.weight(1.25f), onMoodChange)
-            StudioFilterChip("Key", key, keys, Modifier.weight(0.75f), onKeyChange)
-            StudioFilterChip("BPM", bpm.toString(), bpms, Modifier.weight(0.85f)) {
+            StudioFilterChip("Cảm xúc", mood, moods, Modifier.weight(1.30f), onMoodChange)
+            StudioFilterChip("Tông", key, keys, Modifier.weight(0.75f), onKeyChange)
+            StudioFilterChip("BPM", bpm.toString(), bpms, Modifier.weight(0.82f)) {
                 onBpmChange(it.toIntOrNull() ?: 100)
             }
         }
@@ -149,8 +149,8 @@ fun ParamChipsGrid(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            StudioFilterChip("Inst", instrument, instruments, Modifier.weight(1f), onInstrumentChange)
-            StudioFilterChip("Groove", groove, grooves, Modifier.weight(1.3f), onGrooveChange)
+            StudioFilterChip("Nhạc cụ", instrument, instruments, Modifier.weight(1f), onInstrumentChange)
+            StudioFilterChip("Nhịp", groove, grooves, Modifier.weight(1.3f), onGrooveChange)
         }
     }
 }

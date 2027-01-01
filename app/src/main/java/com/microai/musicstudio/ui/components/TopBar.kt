@@ -30,22 +30,21 @@ import androidx.compose.ui.unit.sp
 import com.microai.musicstudio.ui.StudioColors
 
 /**
- * Slim 44dp TopBar with code-drawn equalizer logo, AI.ptl status pill,
- * and compact Mix / DNA / Studio Tools icon buttons.
+ * TopBar mảnh 44dp với logo tự vẽ, chấm trạng thái engine, nhãn Offline,
+ * và 3 nút mở bảng Mix / DNA / Cài đặt & Hướng dẫn.
  */
 @Composable
 fun StudioTopBar(
     ptlActive: Boolean,
     privacyMode: Boolean,
-    onTogglePtl: () -> Unit,
     onOpenMix: () -> Unit,
     onOpenDna: () -> Unit,
     onOpenStudioTools: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val badgeColor by animateColorAsState(
-        targetValue = if (ptlActive) StudioColors.Success else StudioColors.TextMuted,
-        label = "ptlBadgeColor",
+        targetValue = if (ptlActive) StudioColors.Success else StudioColors.Secondary,
+        label = "engineBadgeColor",
     )
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -77,37 +76,14 @@ fun StudioTopBar(
                     letterSpacing = 2.sp,
                 )
                 Spacer(Modifier.width(8.dp))
-                // Compact AI.ptl status toggle pill
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(StudioColors.Surface)
-                        .border(
-                            width = 1.dp,
-                            color = if (ptlActive) StudioColors.Primary.copy(alpha = 0.6f) else StudioColors.Border,
-                            shape = RoundedCornerShape(10.dp),
-                        )
-                        .clickable(onClick = onTogglePtl)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(badgeColor)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (ptlActive) "PTL" else "PY",
-                        color = if (ptlActive) StudioColors.TextPrimary else StudioColors.TextSecondary,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                    )
-                }
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor)
+                )
                 if (privacyMode) {
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -115,7 +91,7 @@ fun StudioTopBar(
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = "OFF",
+                            text = "OFFLINE",
                             color = StudioColors.Success,
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
@@ -137,5 +113,75 @@ fun StudioTopBar(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = StudioColors.Divider)
+    }
+}
+
+/**
+ * Thanh chọn nguồn sinh nhạc rõ ràng giữa:
+ *  - AI Model (.ptl)  → Bắt buộc chạy bằng model thần kinh .ptl, không tự fallback Python.
+ *  - Python thuần     → Chạy bộ phối khí thuật toán offline nhanh, ổn định.
+ */
+@Composable
+fun EngineModeSelector(
+    usePtlModel: Boolean,
+    ptlAssetAvailable: Boolean,
+    onSelectMode: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(StudioColors.Surface)
+            .border(1.dp, StudioColors.Border.copy(alpha = 0.7f), shape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        EngineTab(
+            label = if (ptlAssetAvailable) "AI Model (.ptl)" else "AI Model (chưa có file)",
+            selected = usePtlModel,
+            accent = StudioColors.Primary,
+            modifier = Modifier.weight(1f),
+            onClick = { onSelectMode(true) },
+        )
+        EngineTab(
+            label = "Python thuần",
+            selected = !usePtlModel,
+            accent = StudioColors.Secondary,
+            modifier = Modifier.weight(1f),
+            onClick = { onSelectMode(false) },
+        )
+    }
+}
+
+@Composable
+private fun EngineTab(
+    label: String,
+    selected: Boolean,
+    accent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(11.dp)
+    Box(
+        modifier = modifier
+            .height(30.dp)
+            .clip(shape)
+            .background(if (selected) accent.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) accent.copy(alpha = 0.8f) else androidx.compose.ui.graphics.Color.Transparent,
+                shape = shape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) StudioColors.TextPrimary else StudioColors.TextMuted,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }

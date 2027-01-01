@@ -53,6 +53,10 @@ class MusicViewModel : ViewModel() {
         state = state.copy(lastInfo = message, lastError = null)
     }
 
+    fun showError(message: String) {
+        state = state.copy(lastError = message, lastInfo = null)
+    }
+
     fun clearError() {
         state = state.copy(lastError = null)
     }
@@ -75,20 +79,35 @@ class MusicViewModel : ViewModel() {
         )
     }
 
-    fun togglePtlModel(context: Context) {
-        val next = !state.usePtlModel
-        if (next && !PtlModelBridge.isModelAssetAvailable(context)) {
+    fun setEngineMode(context: Context, usePtl: Boolean) {
+        if (!usePtl) {
             state = state.copy(
                 usePtlModel = false,
-                lastInfo = "Chưa có music_lite_int8.ptl trong assets — dùng Python Engine",
+                lastInfo = "Đã chọn chế độ: Python thuần",
+                lastError = null,
             )
             return
         }
-        val loaded = if (next) PtlModelBridge.ensureLoaded(context) else false
-        state = state.copy(
-            usePtlModel = next && loaded,
-            lastInfo = if (next && loaded) "Đã bật AI.ptl (PyTorch Mobile Lite)" else "Đang dùng Python Engine thuần",
-        )
+        if (!PtlModelBridge.isModelAssetAvailable(context)) {
+            state = state.copy(
+                usePtlModel = true,
+                lastError = "Thiếu file music_lite_int8.ptl trong assets. Khi sinh nhạc ở chế độ này app sẽ báo lỗi thay vì tự chuyển về Python.",
+            )
+            return
+        }
+        val loaded = PtlModelBridge.ensureLoaded(context)
+        if (loaded) {
+            state = state.copy(
+                usePtlModel = true,
+                lastInfo = "Đã nạp AI Model (.ptl) — bắt buộc dùng model khi sinh nhạc",
+                lastError = null,
+            )
+        } else {
+            state = state.copy(
+                usePtlModel = true,
+                lastError = PtlModelBridge.getLastError() ?: "Không thể nạp file AI.ptl",
+            )
+        }
     }
 
     fun updateTrackVolume(name: String, vol: Int) {
@@ -257,27 +276,40 @@ class MusicViewModel : ViewModel() {
                 ),
             )
 
-            // Sample AI.ptl tokens if active to break repetitive patterns
-            val ptlSeedHint = if (state.usePtlModel) {
+            // Khi chọn AI Model (.ptl): BẮT BUỘC sinh token thật từ model, không fallback Python
+            val modelTokens: List<Int>? = if (state.usePtlModel) {
                 val prompt = longArrayOf(1L, (bpm % 64).toLong(), (key.hashCode() and 0x3F).toLong())
-                val toks = PtlModelBridge.sampleTokens(
+                val ptlRes = PtlModelBridge.sampleTokensStrict(
                     context = context,
                     promptTokens = prompt,
-                    maxNewTokens = 24,
+                    maxNewTokens = 48,
                     temperature = 0.94f,
                     repPenalty = 1.20f,
                 )
-                if (toks.isNotEmpty()) toks.fold(17) { acc, t -> (acc * 31 + t) and 0x7FFFFFFF } else null
+                if (ptlRes.error != null || ptlRes.tokens.size < 4) {
+                    val msg = ptlRes.error ?: "AI.ptl trả về quá ít token (${ptlRes.tokens.size})"
+                    val failed = state.copy(
+                        isGenerating = false,
+                        lastError = "Lỗi AI Model: $msg (Hãy kiểm tra file .ptl hoặc chuyển sang 'Python thuần')",
+                    )
+                    state = failed
+                    return@withContext failed
+                }
+                ptlRes.tokens
             } else {
                 null
             }
+
+            val seedVal = modelTokens?.fold(17) { acc, tk -> (acc * 31 + tk) and 0x7FFFFFFF }
+                ?: (System.currentTimeMillis() % 900000).toInt()
+            val engineModeStr = if (state.usePtlModel) "ptl" else "python"
 
             val midiPath = File(filesDir, "output_${System.currentTimeMillis()}.mid").absolutePath
             val t = state.tools
             val result = mobileCore.callAttr(
                 "generate_quick_studio",
                 mood, key, bpm, instrument, groove, safeDur.toFloat(), midiPath,
-                ptlSeedHint ?: (System.currentTimeMillis() % 900000).toInt(),
+                seedVal,
                 t.harmonicIntent,
                 t.emotionalArc,
                 t.counterpointEnabled,
@@ -287,6 +319,8 @@ class MusicViewModel : ViewModel() {
                 t.loopStingerMode,
                 t.lyricsText,
                 t.explainWhyMode,
+                modelTokens?.toIntArray(),
+                engineModeStr,
             )
             val next = parseResult(result, midiPath)
             state = next

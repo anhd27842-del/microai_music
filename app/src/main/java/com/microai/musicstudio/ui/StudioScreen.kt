@@ -25,12 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.microai.musicstudio.MidiPlayer
 import com.microai.musicstudio.MusicViewModel
+import com.microai.musicstudio.PtlModelBridge
 import com.microai.musicstudio.os.DeviceGuard
 import com.microai.musicstudio.os.GenerationWorker
 import com.microai.musicstudio.os.ShareHelper
 import com.microai.musicstudio.saveToDownloads
 import com.microai.musicstudio.ui.components.ActionButtonsGrid
 import com.microai.musicstudio.ui.components.CriticBar
+import com.microai.musicstudio.ui.components.EngineModeSelector
 import com.microai.musicstudio.ui.components.ParamChipsGrid
 import com.microai.musicstudio.ui.components.PianoRollCanvas
 import com.microai.musicstudio.ui.components.StudioTopBar
@@ -38,12 +40,12 @@ import com.microai.musicstudio.ui.components.WaveformCard
 import com.microai.musicstudio.ui.sheets.DnaSheet
 import com.microai.musicstudio.ui.sheets.MixSheet
 import com.microai.musicstudio.ui.sheets.StudioFeaturesSheet
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Dark Studio Pro main screen (1 screen, 1 hand, 3 tiers).
- * Includes SnackbarHost (4s auto-dismiss) and ModalBottomSheets for Mix, DNA, and Studio Lab.
+ * Màn hình chính Dark Studio Pro (1 màn hình, 1 tay, 3 tầng):
+ * - Có thanh chọn nguồn sinh nhạc rõ ràng: AI Model (.ptl) hoặc Python thuần.
+ * - Đồng bộ playhead & hiệu ứng bụi màu bay lên trực tiếp với luồng phát MidiPlayer thực tế.
  */
 @Composable
 fun StudioScreen(
@@ -66,6 +68,8 @@ fun StudioScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var playProgress by remember { mutableFloatStateOf(0f) }
 
+    val ptlAssetAvailable = remember { PtlModelBridge.isModelAssetAvailable(context) }
+
     val moods = listOf("thư giãn", "vui", "buồn", "sôi động", "lãng mạn", "epic", "huyền bí")
     val keys = listOf("C", "Am", "Dm", "Em", "F", "G", "Bm", "A")
     val bpms = listOf("60", "80", "100", "120", "140", "160", "180", "200")
@@ -76,7 +80,7 @@ fun StudioScreen(
         "edm_four_on_floor", "reggae_skank", "funk_sync", "afrobeat", "latin_son",
     )
 
-    // Refresh OS telemetry (battery + thermal) when opening Tools sheet
+    // Cập nhật thông số pin & nhiệt độ khi mở Cài đặt
     LaunchedEffect(showToolsSheet) {
         if (showToolsSheet) {
             val snap = DeviceGuard.snapshot(context)
@@ -84,35 +88,17 @@ fun StudioScreen(
         }
     }
 
-    // Playhead ticker synchronized with audio duration
-    LaunchedEffect(isPlaying, vm.state.lastDuration) {
-        if (isPlaying) {
-            val totalMs = ((vm.state.lastDuration.coerceAtLeast(1f)) * 1000f).toLong()
-            val start = System.currentTimeMillis()
-            while (isPlaying) {
-                val elapsed = System.currentTimeMillis() - start
-                if (elapsed >= totalMs) {
-                    playProgress = 0f
-                    isPlaying = false
-                    break
-                }
-                playProgress = elapsed.toFloat() / totalMs.toFloat()
-                delay(32L)
-            }
-        }
-    }
-
-    // Show error snackbar (soft red, 4s auto-dismiss)
+    // Snackbar lỗi (màu đỏ dịu, tự ẩn 4s)
     LaunchedEffect(vm.state.lastError) {
         val err = vm.state.lastError ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(
             message = err,
-            duration = SnackbarDuration.Short, // ~4s
+            duration = SnackbarDuration.Short,
         )
         vm.clearError()
     }
 
-    // Show info snackbar
+    // Snackbar thông báo thường
     LaunchedEffect(vm.state.lastInfo) {
         val info = vm.state.lastInfo ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(
@@ -124,12 +110,26 @@ fun StudioScreen(
 
     fun playMidi(path: String?) {
         path ?: return
-        val ok = MidiPlayer.play(path, MidiPlayer.sf2Path(context)) { pcm ->
-            vm.updatePcm(pcm)
-        }
+        val ok = MidiPlayer.play(
+            midiPath = path,
+            sf2Path = MidiPlayer.sf2Path(context),
+            onPcmReady = { pcm ->
+                scope.launch { vm.updatePcm(pcm) }
+            },
+            onProgress = { progress ->
+                playProgress = progress
+            },
+            onComplete = {
+                isPlaying = false
+                playProgress = 0f
+            },
+        )
         if (ok) {
             playProgress = 0f
             isPlaying = true
+        } else {
+            isPlaying = false
+            vm.showError("Không phát được âm thanh. Kiểm tra file TimGM6mb.sf2 trong assets.")
         }
     }
 
@@ -137,8 +137,11 @@ fun StudioScreen(
         containerColor = StudioColors.Background,
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState) { data ->
-                val isError = data.visuals.message.startsWith("Lỗi") ||
-                    data.visuals.message.contains("Exception", ignoreCase = true)
+                val msg = data.visuals.message
+                val isError = msg.startsWith("Lỗi") ||
+                    msg.startsWith("Không") ||
+                    msg.startsWith("Thiếu") ||
+                    msg.contains("Exception", ignoreCase = true)
                 Snackbar(
                     snackbarData = data,
                     containerColor = if (isError) StudioColors.Error else StudioColors.SurfaceElevated,
@@ -154,13 +157,12 @@ fun StudioScreen(
                 .background(StudioColors.Background)
                 .padding(innerPadding)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Tier 1: Slim TopBar + Compact FilterChips
+            // Tầng 1: TopBar + Bộ chọn Engine + 5 Chip thông số
             StudioTopBar(
                 ptlActive = vm.state.usePtlModel,
                 privacyMode = vm.state.tools.privacyMode,
-                onTogglePtl = { vm.togglePtlModel(context) },
                 onOpenMix = {
                     scope.launch { vm.loadMixInfo() }
                     showMixSheet = true
@@ -170,6 +172,12 @@ fun StudioScreen(
                     showDnaSheet = true
                 },
                 onOpenStudioTools = { showToolsSheet = true },
+            )
+
+            EngineModeSelector(
+                usePtlModel = vm.state.usePtlModel,
+                ptlAssetAvailable = ptlAssetAvailable,
+                onSelectMode = { usePtl -> vm.setEngineMode(context, usePtl) },
             )
 
             ParamChipsGrid(
@@ -190,7 +198,7 @@ fun StudioScreen(
                 onGrooveChange = { groove = it },
             )
 
-            // Tier 2: Main Native Canvas Piano Roll (~40% height) + Glowing Waveform (48dp)
+            // Tầng 2: Piano Roll (hiệu ứng bụi màu bay lên) + Waveform phát sáng
             PianoRollCanvas(
                 notes = vm.state.pianoNotes,
                 totalBeats = vm.state.totalBeats,
@@ -207,7 +215,7 @@ fun StudioScreen(
                 isPlaying = isPlaying,
             )
 
-            // Tier 3: Critic Bar + 2x2 Action Buttons
+            // Tầng 3: Thanh điểm Critic + Lưới 4 nút hành động
             CriticBar(
                 score = vm.state.lastScore,
                 notes = vm.state.lastNotes,
@@ -221,6 +229,7 @@ fun StudioScreen(
                 hasTrack = vm.state.lastMidiPath != null,
                 onGenerate = {
                     scope.launch {
+                        val prevPath = vm.state.lastMidiPath
                         val st = vm.generateQuick(
                             context = context,
                             mood = mood,
@@ -231,11 +240,14 @@ fun StudioScreen(
                             durationSec = 8,
                             filesDir = context.filesDir,
                         )
-                        playMidi(st.lastMidiPath)
+                        if (st.lastError == null && st.lastMidiPath != null && st.lastMidiPath != prevPath) {
+                            playMidi(st.lastMidiPath)
+                        }
                     }
                 },
                 onVary = {
                     scope.launch {
+                        val prevPath = vm.state.lastMidiPath
                         val st = vm.varyTrack(
                             context = context,
                             mood = mood,
@@ -246,11 +258,14 @@ fun StudioScreen(
                             durationSec = 8,
                             filesDir = context.filesDir,
                         )
-                        playMidi(st.lastMidiPath)
+                        if (st.lastError == null && st.lastMidiPath != null && st.lastMidiPath != prevPath) {
+                            playMidi(st.lastMidiPath)
+                        }
                     }
                 },
                 onExtend = {
                     scope.launch {
+                        val prevPath = vm.state.lastMidiPath
                         val st = vm.extendTrack(
                             context = context,
                             mood = mood,
@@ -261,12 +276,14 @@ fun StudioScreen(
                             addSec = 8,
                             filesDir = context.filesDir,
                         )
-                        playMidi(st.lastMidiPath)
+                        if (st.lastError == null && st.lastMidiPath != null && st.lastMidiPath != prevPath) {
+                            playMidi(st.lastMidiPath)
+                        }
                     }
                 },
                 onSave = {
                     val saved = saveToDownloads(context, vm.state.lastMidiPath)
-                    vm.showInfo(if (saved) "Đã lưu MIDI vào Downloads" else "Không lưu được file MIDI")
+                    vm.showInfo(if (saved) "Đã lưu file MIDI vào thư mục Downloads" else "Không lưu được file MIDI")
                 },
             )
         }
@@ -286,6 +303,7 @@ fun StudioScreen(
             dna = vm.state.dnaInfo,
             onVaryWithDna = { variant ->
                 scope.launch {
+                    val prevPath = vm.state.lastMidiPath
                     val st = vm.varyTrack(
                         context = context,
                         mood = mood,
@@ -297,7 +315,9 @@ fun StudioScreen(
                         filesDir = context.filesDir,
                         variant = variant,
                     )
-                    playMidi(st.lastMidiPath)
+                    if (st.lastError == null && st.lastMidiPath != null && st.lastMidiPath != prevPath) {
+                        playMidi(st.lastMidiPath)
+                    }
                 }
             },
             onDismiss = { showDnaSheet = false },
@@ -307,12 +327,15 @@ fun StudioScreen(
     if (showToolsSheet) {
         StudioFeaturesSheet(
             tools = vm.state.tools,
+            usePtlModel = vm.state.usePtlModel,
+            ptlAssetAvailable = ptlAssetAvailable,
             hasTrack = vm.state.lastMidiPath != null,
             hasPrevTrack = vm.state.prevMidiPath != null,
+            onSelectEngineMode = { usePtl -> vm.setEngineMode(context, usePtl) },
             onUpdateTools = { vm.updateTools(it) },
             onShareMidi = {
                 val ok = ShareHelper.shareMidi(context, vm.state.lastMidiPath)
-                vm.showInfo(if (ok) "Đang mở chia sẻ MIDI" else "Chưa có file MIDI để chia sẻ")
+                vm.showInfo(if (ok) "Đang mở chia sẻ file MIDI" else "Chưa có file MIDI để chia sẻ")
             },
             onCompareAB = { scope.launch { vm.compareAB() } },
             onDiffMidi = { scope.launch { vm.diffMidi() } },
