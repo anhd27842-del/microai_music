@@ -217,3 +217,136 @@ class MobileAppCore:
             save_prompt=False,
             session_id=new_sid,
         )
+
+
+# ============================================================================
+# Module-level wrappers cho Kotlin / Chaquopy (MusicViewModel.kt)
+# ============================================================================
+def _build_spec_from_params(mood: str, key: str, bpm: int,
+                            instrument: str, groove: str,
+                            duration_sec: float, seed: Optional[int] = None) -> MusicSpec:
+    from .constants import KEY_ROOTS, SCALES
+
+    idea = f"nhạc {mood} {instrument} tông {key} {int(bpm)}bpm"
+    if groove:
+        idea += f" {groove}"
+    spec = IdeaParser.parse(idea)
+    if key in KEY_ROOTS:
+        spec.key = key
+        spec.root_pitch = KEY_ROOTS[key]
+        if key.endswith("m") and "minor" in SCALES:
+            spec.scale_type = "minor"
+    spec.bpm = max(60, min(200, int(bpm)))
+    if instrument:
+        spec.instrument = instrument.strip().lower()
+    if mood:
+        spec.mood = mood.strip().lower()
+    if groove:
+        spec.groove = groove.strip().lower().replace("-", "_").replace(" ", "_")
+    spec.duration_sec = max(4.0, float(duration_sec))
+    spec.seed = int(seed if seed is not None else random.randint(1, 999999))
+    return spec
+
+
+def _render_svg_string(midi_path: str | Path, width: int = 800, height: int = 240) -> str:
+    """Trả về chuỗi SVG trực tiếp (dùng nhúng HTML cho WebView trên Android)."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".svg", delete=False) as tf:
+        tmp_path = Path(tf.name)
+    try:
+        render_piano_roll_svg(midi_path, tmp_path, width=width, height=height)
+        return tmp_path.read_text(encoding="utf-8")
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def generate_quick(mood: str = "thư giãn", key: str = "C", bpm: int = 100,
+                   instrument: str = "piano", groove: str = "pop_straight",
+                   duration_sec: float = 8.0,
+                   midi_path: Optional[str] = None,
+                   seed: Optional[int] = None) -> Dict:
+    """Wrapper cấp module cho Chaquopy: py.getModule('music_engine.mobile_app_core').callAttr('generate_quick', ...)."""
+    spec = _build_spec_from_params(mood, key, bpm, instrument, groove, duration_sec, seed=seed)
+    out_path = str(midi_path or Path(f"./output_{spec.seed}.mid"))
+    res = MusicPipeline.run(spec, out_path, fallback=True, mp3=False, verbose=False)
+    md = read_midi(out_path)
+    total_dur = round(float(md.length_sec), 2) if md else round(float(spec.duration_sec), 2)
+    svg = _render_svg_string(out_path)
+    return {
+        "midi_path": out_path,
+        "score": round(float(res.score), 1),
+        "notes": int(md.n_notes if md else len(res.notes)),
+        "duration": total_dur,
+        "verdict": res.report.verdict,
+        "groove": GrooveLibrary.auto_pick(spec),
+        "tracks": len(res.tracks),
+        "seed": spec.seed,
+        "piano_roll_svg": svg,
+    }
+
+
+def vary_track(prev_midi_path: str, mood: str = "thư giãn", key: str = "C",
+               bpm: int = 100, instrument: str = "piano",
+               groove: str = "pop_straight", duration_sec: float = 8.0,
+               out_midi_path: Optional[str] = None,
+               variant: str = "invert") -> Dict:
+    """Sinh biến tấu từ file MIDI trước bằng MotifDNA."""
+    prev_seed = 42
+    if prev_midi_path and Path(prev_midi_path).exists():
+        md = read_midi(prev_midi_path)
+        mel = md.tracks[0].notes if (md and md.tracks) else []
+        dna = MotifDNA.extract(mel)
+        prev_seed = abs(hash(dna.fingerprint + variant)) % 900000 + 1
+    out_path = out_midi_path or str(Path(prev_midi_path).with_name(f"varied_{random.randint(1000, 99999)}.mid"))
+    return generate_quick(mood, key, bpm, instrument, groove, duration_sec,
+                          midi_path=out_path, seed=prev_seed)
+
+
+def extend_track(prev_midi_path: str, mood: str = "thư giãn", key: str = "C",
+                 bpm: int = 100, instrument: str = "piano",
+                 groove: str = "pop_straight",
+                 current_duration_sec: float = 8.0,
+                 add_sec: float = 8.0,
+                 out_midi_path: Optional[str] = None) -> Dict:
+    """Kéo dài thêm add_sec giây từ cấu hình hiện tại."""
+    new_dur = min(180.0, max(8.0, float(current_duration_sec) + float(add_sec)))
+    out_path = out_midi_path or str(Path(prev_midi_path).with_name(f"extended_{int(new_dur)}s.mid"))
+    return generate_quick(mood, key, bpm, instrument, groove, new_dur, midi_path=out_path)
+
+
+def get_dropdown_options() -> Dict:
+    """Trả về các danh sách dropdown động từ constants.py & GrooveLibrary."""
+    from .constants import INSTRUMENTS, KEY_ROOTS
+
+    return {
+        "moods": ["thư giãn", "vui", "buồn", "sôi động", "lãng mạn", "epic", "huyền bí"],
+        "keys": list(KEY_ROOTS.keys()),
+        "bpms": [60, 80, 100, 120, 140, 160, 180, 200],
+        "instruments": list(INSTRUMENTS.keys()),
+        "grooves": GrooveLibrary.list_templates(),
+    }
+
+
+def get_mix_summary(midi_path: str) -> List[Dict]:
+    """Tóm tắt các track, volume CC7, pan CC10, số nốt cho nút Mix."""
+    from .mix_assistant import MixAssistant
+
+    md = read_midi(midi_path)
+    if not md:
+        return []
+    return MixAssistant.report(md.tracks)
+
+
+def get_motif_dna_summary(midi_path: str) -> Dict:
+    """Trích xuất DNA motif ngắn từ file MIDI cho nút DNA."""
+    md = read_midi(midi_path)
+    if not md or not md.tracks:
+        return {"length": 0, "fingerprint": "", "intervals": [], "contour": []}
+    dna = MotifDNA.extract(md.tracks[0].notes)
+    d = dna.to_dict()
+    d["length"] = dna.length
+    d["total_beats"] = round(dna.total_beats, 2)
+    return d

@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">AI Music Studio</string>
+    <string name="btn_generate">🎲 Sinh 8s</string>
+    <string name="btn_vary">🔁 Biến tấu</string>
+    <string name="btn_extend">⏩ Kéo dài</string>
+    <string name="btn_save">💾 Lưu</string>
+    <string name="btn_mix">🎛️ Mix</string>
+    <string name="btn_dna">🧬 DNA</string>
+</resources>

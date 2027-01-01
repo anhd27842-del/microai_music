@@ -1,87 +1,49 @@
-# MOBILE_OFFLINE_TODO.md — Danh sách các hạng mục chưa thể hoàn thành trong môi trường này
+# MOBILE_OFFLINE_TODO.md — Thống kê việc ĐÃ làm & CHƯA làm
 
-Tài liệu này liệt kê **minh bạch, cụ thể** các phần trong lộ trình **Android App Offline (11 mục)** đã hoàn thành trong repo và các phần **chưa thể thực hiện trực tiếp tại đây** do giới hạn môi trường (không có Android SDK/NDK, Flutter, Rust toolchain, GPU, checkpoint `.pt` gốc, `torch`/`onnx`/`onnxruntime`, TinySoundFont C/C++ và thiết bị Android thật).
+## ✅ Việc ĐÃ làm & đồng bộ lên GitHub
+
+### 1. Tái cấu trúc repo chuẩn Android Chaquopy
+- Đã di chuyển toàn bộ `music_engine/`, `microai_music.py`, `run.py` vào **`app/src/main/python/`** (để Chaquopy tự thêm vào `sys.path`, Kotlin gọi `py.getModule("music_engine.mobile_app_core")` hoạt động đúng).
+- Đã cập nhật `scripts/export_onnx_mobile.py` trỏ tới `app/src/main/python/`.
+- Đã kiểm tra không có file rỗng thừa trong repo.
+
+### 2. Khung build Android Gradle + GitHub Actions
+- `settings.gradle.kts` (khai báo repo `https://chaquo.com/maven`).
+- `build.gradle.kts` (plugin AGP 8.5.2, Kotlin Compose 2.0.20, Chaquopy 15.0.1).
+- `gradle/wrapper/gradle-wrapper.properties` (Gradle 8.7).
+- `app/build.gradle.kts` (Chaquopy Python 3.11, Jetpack Compose, `abiFilters = arm64-v8a / armeabi-v7a`, `externalNativeBuild` CMake).
+- `app/src/main/AndroidManifest.xml`, `app/src/main/res/values/strings.xml`, `app/src/main/assets/README.md`.
+- `.github/workflows/build-apk.yml` (workflow build Debug APK trên GitHub Actions).
+
+### 3. UI 1 màn hình Jetpack Compose & cầu nối Kotlin ↔ Python ↔ C++
+- `app/src/main/java/com/microai/musicstudio/MainActivity.kt` — `MusicStudioScreen` 1 màn hình dùng 1 tay: 5 dropdown (`Mood`, `Key`, `BPM`, `Inst`, `Groove`), `WaveformView`, `PianoRollWebView`, 3 nút chính (`Sinh 8s`, `Biến tấu`, `Kéo dài`), 3 nút phụ (`Lưu`, `Mix`, `DNA`), điểm Critic Score và báo lỗi.
+- `app/src/main/java/com/microai/musicstudio/MusicViewModel.kt` — gọi các hàm Python `generate_quick`, `vary_track`, `extend_track`, `get_mix_summary`, `get_motif_dna_summary`.
+- `app/src/main/java/com/microai/musicstudio/MidiPlayer.kt` — gọi JNI `nativeRenderMidiToPcm()` + phát `AudioTrack`, kèm `sf2Path()` copy `TimGM6mb.sf2` từ `assets/` ra `filesDir`.
+- `app/src/main/java/com/microai/musicstudio/WaveformView.kt` — vẽ waveform từ PCM `ShortArray` (nhẹ, không cần WAV).
+- `app/src/main/java/com/microai/musicstudio/PianoRollWebView.kt` — hiển thị file HTML/SVG piano roll offline.
+- `app/src/main/cpp/CMakeLists.txt` & `tsf_impl.cpp` — cầu nối JNI TinySoundFont có guard `#if __has_include("tsf.h")` (không crash khi chưa chép `tsf.h`).
+
+### 4. Python Engine v21.0 & Wrappers cho Kotlin
+- `app/src/main/python/music_engine/mobile_app_core.py` — bổ sung đầy đủ wrapper cấp module: `generate_quick()`, `vary_track()`, `extend_track()`, `get_dropdown_options()`, `get_mix_summary()`, `get_motif_dna_summary()`.
+- Đã có sẵn & kiểm thử pass: `MotifDNA` (`motif_dna.py`), `GrooveLibrary` (`groove_library.py` — 16 groove), `MixAssistant` (`mix_assistant.py`), `PromptLibrary` + `TrackLibrary` + `SnapshotStore` (`mobile_storage.py`), `render_piano_roll_svg()`, `detect_safe_mode()`.
+- Đã sửa lỗi cũ trong `motif_engine.py`, `self_critic.py`, `pipeline.py`, `structure_engine.py`, `microai_music.py` (import an toàn không cần `torch`).
 
 ---
 
-## ✅ Đã hoàn thành & đẩy lên GitHub (v21.0)
+## ❌ Việc CHƯA làm (cần hoàn thiện thêm trên PC / Colab / Android Studio)
 
-| Hạng mục | File | Ghi chú |
-| :--- | :--- | :--- |
-| **Motif DNA (#4)** | `music_engine/motif_dna.py` | Trích xuất DNA 4–8 nốt, 10+ kiểu biến tấu, đối chiếu `MotifMemoryStore` (thuần Python). |
-| **Groove Template Library (#5)** | `music_engine/groove_library.py` | 16 template nhịp điệu (pop, trap, bossa, swing, shuffle, half-time, waltz 3/4, lofi, rock, EDM, reggae, funk, afrobeat, latin...). |
-| **Mix Assistant (#8)** | `music_engine/mix_assistant.py` | Cân velocity, thêm CC7 (Volume), CC10 (Pan), fade-in/fade-out tự động. |
-| **Cập nhật Arranger + Transition Polish (#9)** | `music_engine/arranger.py` | Tích hợp `GrooveLibrary`, `MotifDNA`, `MixAssistant`, thêm pickup note trước `chorus`/`drop`/`bridge`. |
-| **Local SQLite Storage (Mục 7)** | `music_engine/mobile_storage.py` | `PromptLibrary` (#15), `TrackLibrary` với Auto Tagging & Search (#21), `SnapshotStore` (#17). |
-| **Mobile 1-process Orchestrator (Mục 1, 4, 5, 8)** | `music_engine/mobile_app_core.py` | `MobileAppCore` (`generate_quick` 8s, `extend_track`, `vary_track`), `render_piano_roll_svg()` siêu nhẹ không cần PIL/matplotlib, `detect_safe_mode()` đọc `/proc/meminfo`. |
-| **Script Export & Quantize ONNX (Mục 3, GĐ 1)** | `scripts/export_onnx_mobile.py` | Sẵn sàng convert `.pt` → `.onnx` (opset 17) → dynamic `int8` trên PC/Colab. |
-| **Sửa lỗi code khi soi repo** | `motif_engine.py`, `self_critic.py`, `pipeline.py`, `structure_engine.py`, `microai_music.py` | Sửa lỗi `sequence` luôn dịch 0, crash `NameError: nn` khi thiếu `torch`, dead code trong `pipeline.py`, `start_bar` hardcode `4.0`. |
-
----
-
-## ❌ Các hạng mục CHƯA thể làm trong môi trường hiện tại
-
-### 1. Chuyển đổi & lượng tử hoá thực tế model 250M params (Mục 3, GĐ 1)
-- **Không thể làm được vì:**
-  - Repo hiện **không chứa file checkpoint `.pt`** của model `MicroMusic` (~250M params).
-  - Môi trường này không cài `torch`, `onnx`, `onnxruntime` và không có GPU để chạy INT4 / QAT (Quantization-Aware Training).
-- **Cần làm tiếp (trên Google Colab / PC có GPU):**
-  1. Cài: `pip install torch onnx onnxruntime`
-  2. Chạy script đã tạo sẵn:
-     ```bash
-     python3 scripts/export_onnx_mobile.py --ckpt /path/to/model_v8.pt --out-dir ./mobile_models --seq-len 256
-     ```
-  3. Kiểm tra kích thước file `*_int8.onnx` và sai số logits so với fp32 trước khi đóng gói vào app.
-  4. (Tùy chọn) Nếu muốn ~120MB (INT4/QAT) hoặc `llama.cpp` GGUF (`Q4_K_M`), cần viết converter kiến trúc `MicroMusic` → GGUF hoặc dùng ExecuTorch trên PyTorch 2.x.
-
-### 2. Đóng gói Android APK (Mục 1, 2, 9 — GĐ 3 & GĐ 4)
-- **Không thể làm được vì:**
-  - Không có **Android SDK / NDK / Gradle / JDK Android**, **Flutter / Dart SDK**, **Buildozer/Kivy** hoặc license **Chaquopy** để compile và ký APK.
-- **Cần làm tiếp:**
-  - **Giai đoạn thử nghiệm nhanh (Chaquopy hoặc Kivy/Buildozer):**
-    - Đưa thư mục `music_engine/` (đã chạy thuần Python) vào project Android studio với Chaquopy hoặc `buildozer.spec`.
-    - Kết nối nút bấm UI tới `MobileAppCore.generate_quick()`, `extend_track()`, `vary_track()`.
-  - **Giai đoạn chính thức (Flutter / Jetpack Compose + Rust core):**
-    - Port `theory.py`, `groove_library.py`, `motif_dna.py`, `mix_assistant.py`, `arranger.py`, `midi_io.py` sang Rust (`cargo`), gọi qua `flutter_rust_bridge` hoặc JNI.
-    - Tích hợp `onnxruntime-mobile` (Android AAR) để chạy file `*_int8.onnx` trực tiếp.
-
-### 3. Tầng Âm Thanh Offline: TinySoundFont + AAudio / AudioTrack (Mục 6, GĐ 5)
-- **Không thể làm được vì:**
-  - Chưa có file source C/C++ **TinySoundFont** (`tsf.h`), chưa có file soundfont nhỏ (`.sf2` 2–5MB), và không có Android NDK để biên dịch AAudio/AudioTrack.
-  - Cần người phát hành tự kiểm tra **license của soundfont** (ví dụ `FluidR3_GM_gs.sf2` / GPL / MIT) trước khi đưa lên Google Play.
-- **Cần làm tiếp:**
-  - Tải `tsf.h` (TinySoundFont, MIT license) + soundfont cắt gọn hợp lệ (2–5MB) vào `android/app/src/main/cpp/` và `assets/`.
-  - Viết hàm JNI/C++ render MIDI → PCM 16-bit → phát qua `AAudio` hoặc `AudioTrack`.
-  - Hỗ trợ xuất file `.mid` và `.wav` (không cần `fluidsynth`/`ffmpeg`).
-
-### 4. UI/UX Mobile Native 1 Màn Hình (Mục 5)
-- **Đã có sẵn lõi dữ liệu & SVG piano roll** trong `music_engine/mobile_app_core.py`, nhưng **chưa có project Jetpack Compose / Flutter** thực thụ vì thiếu SDK để build/preview thiết bị Android.
-- **Cần làm tiếp:**
-  - Xây màn hình 1 trang gồm dropdown Mood / Key / BPM / Instrument / Groove, thanh Waveform/Playback, nút `Sinh 8s` / `Biến tấu` / `Kéo dài` / `Lưu`, hiển thị file `.svg` từ `render_piano_roll_svg()` qua WebView hoặc widget canvas native.
-
-### 5. Tính năng OS-level trên Android (Mục 7, 8, 10)
-- **Không thể test/build trong Linux VM không có Android runtime:**
-  - **Thermal throttling:** đọc nhiệt độ CPU Android (`/sys/class/thermal/...` hoặc `PowerManager.getCurrentThermalStatus()` API 29+) để giảm số thread inference khi nóng máy.
-  - **Battery check:** đọc phần trăm pin qua `BatteryManager` để tự bật Safe Mode khi pin < 20% (hiện `detect_safe_mode()` mới kiểm tra được RAM qua `/proc/meminfo`).
-  - **Background inference:** dùng Android `WorkManager` để sinh nhạc dài khi cắm sạc.
-  - **Native Storage / Share Intent / Room SQLite:** ánh xạ schema từ `music_engine/mobile_storage.py` sang Room nếu chuyển hẳn sang Kotlin, lưu tại `/Android/data/<pkg>/files/`, export qua Android Share Intent.
-  - **Giới hạn APK 150MB của Google Play:** cấu hình **Android App Bundle (AAB)** với Play Asset Delivery / Dynamic Feature Module hoặc tải model `*_int8.onnx` ở lần mở app đầu tiên.
-
-### 6. Các ý tưởng phụ chưa triển khai trong đợt này (từ danh sách 25 ý tưởng ban đầu)
-- Chưa làm (để ưu tiên đúng các mục cốt lõi v21.0 + Offline Mobile):
-  - `#1` Harmonic Intent tension curve (logits bias)
-  - `#3` Emotional Arc Engine toàn bài
-  - `#6` Counterpoint AI module riêng (hiện `MelodyShaper` + `MotifDNA` đảm nhiệm)
-  - `#7` A/B Compare Engine
-  - `#10` Self-Improving Critic (học trọng số từ SQLite)
-  - `#11` Cloud-Job Offload qua Colab/Drive
-  - `#13` Vocal Guide Track riêng
-  - `#14` Cover Style Transfer
-  - `#16` MIDI Diff
-  - `#18` Learning Curve Dashboard (PNG)
-  - `#19` Multi-User Profiles
-  - `#20` Lyrics-Aware Melody (tiếng Việt)
-  - `#22` Loop & Stinger Generator
-  - `#23` Ambient / Meditation Mode
-  - `#24` Explain-Why Mode
-  - `#25` Privacy Mode
+1. **Chưa có file nhị phân `TimGM6mb.sf2` (~6MB) trong `app/src/main/assets/`**
+   - Cần tải SoundFont hợp lệ về đặt vào `app/src/main/assets/TimGM6mb.sf2` (kiểm tra license trước khi phát hành).
+2. **Chưa có file `music_lite_int8.ptl` (~334MB) / checkpoint `.pt` gốc**
+   - Môi trường này không có file checkpoint gốc, `torch`, `onnx`, `onnxruntime`, GPU.
+   - Khi có `.pt`, chạy `scripts/export_onnx_mobile.py` trên PC/Colab; khi phát hành Play Store nên dùng **Play Asset Delivery** để vượt giới hạn 150MB.
+3. **Chưa có `tsf.h` & `tml.h` (TinySoundFont + TinyMidiLoader) đầy đủ trong `app/src/main/cpp/`**
+   - Hiện `tsf_impl.cpp` chỉ là stub an toàn (guard `#if __has_include("tsf.h")`) để build không lỗi. Cần thêm `tsf.h` + `tml.h` và nối vòng lặp parse MIDI event → `tsf_note_on`/`tsf_note_off` → `tsf_render_short` để phát đúng giai điệu MIDI.
+4. **Chưa compile & chạy thử APK thực tế trên máy Android**
+   - Môi trường VM này không có Android SDK/NDK, Gradle, JDK Android, hay thiết bị thật. Hãy chạy workflow `.github/workflows/build-apk.yml` trên GitHub Actions hoặc mở bằng Android Studio để compile/fix cảnh báo Gradle (nếu có) và test trên điện thoại.
+5. **Chưa tạo file `gradlew` / `gradle-wrapper.jar` nhị phân**
+   - GitHub Actions workflow đã dùng `gradle/actions/setup-gradle@v4` (Gradle 8.7) nên không phụ thuộc `gradlew`. Nếu build local bằng Android Studio, IDE sẽ tự sync hoặc chạy `gradle wrapper`.
+6. **Chưa triển khai các tính năng OS-level nâng cao**
+   - Thermal throttle, đọc phần trăm pin qua `BatteryManager`, `WorkManager` chạy nền khi sạc, Room SQLite native, Android Share Intent (hiện `saveToDownloads()` copy trực tiếp sang thư mục Download — với Android 10+ nên nâng cấp sang `MediaStore`).
+7. **Các ý tưởng phụ chưa triển khai trong danh sách 25 ý tưởng ban đầu**
+   - `#1` Harmonic Intent, `#3` Emotional Arc, `#6` Counterpoint AI module riêng, `#7` A/B Compare, `#10` Self-Improving Critic, `#11` Cloud-Job Offload, `#13` Vocal Guide Track, `#14` Cover Style Transfer, `#16` MIDI Diff, `#18` Learning Curve Dashboard PNG, `#19` Multi-User Profiles, `#20` Lyrics-Aware Melody, `#22` Loop & Stinger, `#23` Ambient Mode, `#24` Explain-Why Mode, `#25` Privacy Mode.

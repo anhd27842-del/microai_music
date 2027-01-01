@@ -41,7 +41,8 @@ def export_and_quantize(ckpt_path: str, out_dir: str, seq_len: int = 256,
         return 1
 
     repo_root = Path(__file__).resolve().parent.parent
-    sys.path.insert(0, str(repo_root))
+    py_root = repo_root / "app" / "src" / "main" / "python"
+    sys.path.insert(0, str(py_root if py_root.exists() else repo_root))
     from microai_music import load_ckpt  # type: ignore
 
     out_root = Path(out_dir)
