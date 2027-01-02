@@ -514,6 +514,7 @@ fun AssetManagerSheet(
     }
 }
 
+@Composable
 private fun SectionTitle(text: String) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -532,6 +533,7 @@ private fun SectionTitle(text: String) {
     }
 }
 
+@Composable
 private fun PresetRow(
     title: String,
     subtitle: String,
@@ -603,6 +605,7 @@ private fun PresetRow(
     }
 }
 
+@Composable
 private fun InstalledFileRow(
     name: String,
     size: String,
