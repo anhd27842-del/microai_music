@@ -442,8 +442,10 @@ class AssetDownloadManager private constructor(context: Context) {
 
             publish(DownloadStatus.RUNNING, downloaded, total, null, terminal = false)
 
-            input = conn.inputStream
-            output = FileOutputStream(tempFile, append)
+            val inStream = conn.inputStream
+            input = inStream
+            val outStream = FileOutputStream(tempFile, append)
+            output = outStream
             val buffer = ByteArray(64 * 1024)
             var lastReportedAt = 0L
             var checkedHeader = false
@@ -451,7 +453,7 @@ class AssetDownloadManager private constructor(context: Context) {
 
             while (true) {
                 if (task.cancelled) break
-                val read = input.read(buffer)
+                val read = inStream.read(buffer)
                 if (read == -1) break
                 if (read == 0) continue
                 if (checkHeader && !checkedHeader) {
@@ -464,7 +466,7 @@ class AssetDownloadManager private constructor(context: Context) {
                         return
                     }
                 }
-                output.write(buffer, 0, read)
+                outStream.write(buffer, 0, read)
                 downloaded += read
                 currentDownloaded = downloaded
                 val now = System.currentTimeMillis()
