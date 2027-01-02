@@ -238,10 +238,10 @@ object MidiPlayer {
     fun sf2Path(context: Context, preferredPath: String? = null): String {
         if (!preferredPath.isNullOrBlank()) {
             val preferred = File(preferredPath)
-            if (preferred.isFile && preferred.length() > 1024L) return preferred.absolutePath
+            if (AssetRegistry.isValidSoundfontFile(preferred)) return preferred.absolutePath
         }
         val target = File(AssetRegistry.defaultSf2Path(context))
-        if (target.isFile && target.length() > 1024L) return target.absolutePath
+        if (AssetRegistry.isValidSoundfontFile(target)) return target.absolutePath
         if (!StorageAccess.hasStoragePermission(context)) return target.absolutePath
 
         val tmp = File(target.parentFile, target.name + ".part")
@@ -250,7 +250,8 @@ object MidiPlayer {
             context.assets.open("TimGM6mb.sf2").use { input ->
                 tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
             }
-            if (tmp.length() > 1024L) {
+            val expectedSize = AssetRegistry.PRESET_SOUNDFONTS.firstOrNull { it.name == target.name }?.sizeBytes ?: -1L
+            if (tmp.length() > 1024L && (expectedSize <= 0L || tmp.length() == expectedSize)) {
                 if (target.exists()) target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)

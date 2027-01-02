@@ -89,7 +89,7 @@ fun StudioScreen(
         vm.state.lastInfo,
         vm.state.lastError,
     ) {
-        vm.resolvedModelFile(context).let { it.isFile && it.length() > 1024L }
+        AssetRegistry.isValidModelFile(vm.resolvedModelFile(context))
     }
     val resolvedSf2Path = remember(
         vm.state.selectedSf2Path,
@@ -176,7 +176,7 @@ fun StudioScreen(
             val sf2 = withContext(Dispatchers.IO) {
                 MidiPlayer.sf2Path(context, selectedSf2)
             }
-            if (!File(sf2).isFile || File(sf2).length() <= 1024L) {
+            if (!AssetRegistry.isValidSoundfontFile(File(sf2))) {
                 isPlaying = false
                 playProgress = 0f
                 vm.showError("Chưa có SoundFont. Hãy cấp quyền bộ nhớ và tải TimGM6mb.sf2 trong Trạm tài nguyên 📦.")
@@ -506,10 +506,26 @@ fun StudioScreen(
             onRefreshModel = {
                 vm.refreshModel(context)
                 val model = vm.resolvedModelFile(context)
-                if (!model.isFile || model.length() <= 1024L) {
+                if (!AssetRegistry.isValidModelFile(model)) {
                     showSettingsSheet = false
                     showAssetManagerSheet = true
                 }
+            },
+            onScanCleanup = { vm.scanCleanup(context) },
+            onRunCleanup = { options ->
+                val result = vm.runCleanup(context, options)
+                assetRevision++
+                if (options.cleanSoundfonts) {
+                    isPlaying = false
+                    playProgress = 0f
+                }
+                result
+            },
+            onReleaseRam = {
+                val result = vm.releaseRam()
+                isPlaying = false
+                playProgress = 0f
+                result
             },
             onDismiss = { showSettingsSheet = false },
         )

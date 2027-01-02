@@ -1,6 +1,7 @@
 package com.microai.musicstudio
 
 import android.content.Context
+import android.os.Debug
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,7 +10,11 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.microai.musicstudio.ai.OnnxRunner
 import com.microai.musicstudio.assets.AssetRegistry
+import com.microai.musicstudio.os.CleanupOptions
+import com.microai.musicstudio.os.CleanupResult
+import com.microai.musicstudio.os.CleanupScan
 import com.microai.musicstudio.os.DeviceGuard
+import com.microai.musicstudio.os.StorageCleaner
 import com.microai.musicstudio.os.StudioDatabase
 import com.microai.musicstudio.os.TrackEntity
 import com.microai.musicstudio.ui.StudioColors
@@ -43,6 +48,12 @@ data class MusicState(
     val lastError: String? = null,
 )
 
+data class RamReleaseResult(
+    val freedBytes: Long,
+    val heapUsedBytes: Long,
+    val heapMaxBytes: Long,
+)
+
 class MusicViewModel : ViewModel() {
     private val py = Python.getInstance()
     private val mobileCore = py.getModule("music_engine.mobile_app_core")
@@ -57,9 +68,9 @@ class MusicViewModel : ViewModel() {
     fun restoreSettings(context: Context) {
         val p = prefs(context)
         val savedModel = p.getString("selected_model", null)
-            ?.takeIf { File(it).isFile && File(it).length() > 1024L }
+            ?.takeIf { AssetRegistry.isValidModelFile(File(it)) }
         val savedSf2 = p.getString("selected_sf2", null)
-            ?.takeIf { File(it).isFile && File(it).length() > 1024L }
+            ?.takeIf { AssetRegistry.isValidSoundfontFile(File(it)) }
         val tokens = p.getInt("max_new_tokens", 128).coerceIn(16, 2048)
         val useAi = p.getBoolean("use_ai_model", false)
         state = state.copy(
@@ -73,23 +84,23 @@ class MusicViewModel : ViewModel() {
     /** Đường dẫn model ONNX đang dùng: model người dùng chọn, hoặc preset mặc định. */
     fun resolvedModelFile(context: Context): File {
         val selected = state.selectedModelPath?.let { File(it) }
-        if (selected != null && selected.isFile && selected.length() > 1024L) return selected
+        if (selected != null && AssetRegistry.isValidModelFile(selected)) return selected
         return File(AssetRegistry.defaultModelPath(context))
     }
 
     /** Đường dẫn SF2 đang dùng (nếu file tồn tại), ngược lại null. */
     fun sf2Path(context: Context): String? {
         val selected = state.selectedSf2Path?.let { File(it) }
-        if (selected != null && selected.isFile && selected.length() > 1024L) return selected.absolutePath
+        if (selected != null && AssetRegistry.isValidSoundfontFile(selected)) return selected.absolutePath
         val default = File(AssetRegistry.defaultSf2Path(context))
-        if (default.isFile && default.length() > 1024L) return default.absolutePath
+        if (AssetRegistry.isValidSoundfontFile(default)) return default.absolutePath
         return null
     }
 
     fun selectModel(context: Context, path: String) {
         val file = File(path)
-        if (!file.isFile || file.length() <= 1024L) {
-            state = state.copy(lastError = "File model không hợp lệ: ${file.name}")
+        if (!AssetRegistry.isValidModelFile(file)) {
+            state = state.copy(lastError = "File model không hợp lệ hoặc sai kích thước: ${file.name}")
             return
         }
         prefs(context).edit().putString("selected_model", file.absolutePath).apply()
@@ -102,8 +113,8 @@ class MusicViewModel : ViewModel() {
 
     fun selectSf2(context: Context, path: String) {
         val file = File(path)
-        if (!file.isFile || file.length() <= 1024L) {
-            state = state.copy(lastError = "File SoundFont không hợp lệ: ${file.name}")
+        if (!AssetRegistry.isValidSoundfontFile(file)) {
+            state = state.copy(lastError = "File SoundFont không hợp lệ hoặc sai kích thước: ${file.name}")
             return
         }
         prefs(context).edit().putString("selected_sf2", file.absolutePath).apply()
@@ -123,7 +134,7 @@ class MusicViewModel : ViewModel() {
     fun refreshModel(context: Context) {
         OnnxRunner.clearCache()
         val model = resolvedModelFile(context)
-        val ok = model.isFile && model.length() > 1024L
+        val ok = AssetRegistry.isValidModelFile(model)
         state = state.copy(
             lastInfo = if (ok) "Model ONNX đã sẵn sàng: ${model.name}" else "Chưa có model ONNX — hãy tải trong Trạm tài nguyên",
             lastError = if (ok) null else "Chưa có model ONNX",
@@ -175,7 +186,7 @@ class MusicViewModel : ViewModel() {
             return
         }
         val model = resolvedModelFile(context)
-        val modelOk = model.isFile && model.length() > 1024L
+        val modelOk = AssetRegistry.isValidModelFile(model)
         state = state.copy(
             useAiModel = true,
             lastInfo = if (modelOk) "Đã chọn AI Model (ONNX)" else null,
@@ -442,7 +453,7 @@ class MusicViewModel : ViewModel() {
             }
 
             val modelFile = resolvedModelFile(context)
-            if (!modelFile.isFile || modelFile.length() <= 1024L) {
+            if (!AssetRegistry.isValidModelFile(modelFile)) {
                 return updateState {
                     it.copy(
                         isGenerating = false,
@@ -677,6 +688,109 @@ class MusicViewModel : ViewModel() {
         } catch (e: Exception) {
             updateState { it.copy(lastError = "Lỗi MIDI Diff: ${e.message}") }
         }
+    }
+
+    // ---------------- Dọn dẹp dữ liệu rác / RAM / tài nguyên ----------------
+
+    private fun cleanupKeepPaths(): Set<String> {
+        val keep = mutableSetOf<String>()
+        state.lastMidiPath?.let { keep.add(File(it).absolutePath) }
+        state.prevMidiPath?.let { keep.add(File(it).absolutePath) }
+        state.tools.learningCurvePath?.let { keep.add(File(it).absolutePath) }
+        return keep
+    }
+
+    /** Quét dung lượng cache, file tạm, model/SF2 để hiển thị trong Cài đặt. */
+    suspend fun scanCleanup(context: Context): CleanupScan {
+        return StorageCleaner.scan(context, cleanupKeepPaths())
+    }
+
+    /**
+     * Dọn rác (cache, .part, MIDI/PNG cũ) và tuỳ chọn xoá model ONNX / SoundFont.
+     * Sau khi xoá sẽ tự bỏ chọn file đã mất, đóng cache ONNX và dừng phát nhạc nếu cần.
+     */
+    suspend fun runCleanup(context: Context, options: CleanupOptions): CleanupResult {
+        if (state.isGenerating && (options.cleanModels || options.cleanSoundfonts)) {
+            return CleanupResult(
+                errorMessage = "Đang tạo nhạc. Hãy đợi hoàn tất rồi mới xoá model/SF2 (có thể dọn rác cache ngay).",
+            )
+        }
+        if (options.cleanSoundfonts) MidiPlayer.stop()
+        if (options.cleanModels) OnnxRunner.clearCache()
+
+        val result = StorageCleaner.clean(context, options, cleanupKeepPaths())
+
+        updateState { st ->
+            val p = prefs(context)
+            var updated = st
+
+            val selectedModel = updated.selectedModelPath?.let { File(it) }
+            if (selectedModel != null && !AssetRegistry.isValidModelFile(selectedModel)) {
+                p.edit().remove("selected_model").apply()
+                updated = updated.copy(selectedModelPath = null)
+            }
+            val defaultModel = File(AssetRegistry.defaultModelPath(context))
+            val hasModel = updated.selectedModelPath?.let { AssetRegistry.isValidModelFile(File(it)) } == true ||
+                AssetRegistry.isValidModelFile(defaultModel)
+            if (!hasModel && updated.useAiModel) {
+                p.edit().putBoolean("use_ai_model", false).apply()
+                updated = updated.copy(useAiModel = false)
+            }
+
+            val selectedSf2 = updated.selectedSf2Path?.let { File(it) }
+            if (selectedSf2 != null && !AssetRegistry.isValidSoundfontFile(selectedSf2)) {
+                p.edit().remove("selected_sf2").apply()
+                updated = updated.copy(selectedSf2Path = null)
+            }
+            val curvePath = updated.tools.learningCurvePath
+            if (!curvePath.isNullOrBlank() && !File(curvePath).isFile) {
+                updated = updated.copy(tools = updated.tools.copy(learningCurvePath = null))
+            }
+            updated
+        }
+        return result
+    }
+
+    /**
+     * Giải phóng RAM có thể thu hồi: dừng phát, đóng session ONNX đang cache,
+     * bỏ PCM/piano roll đang giữ trong state và gọi GC. Lần sinh nhạc sau tự nạp lại model.
+     */
+    suspend fun releaseRam(): RamReleaseResult {
+        val runtime = Runtime.getRuntime()
+        fun usedBytes(): Long {
+            val javaUsed = runtime.totalMemory() - runtime.freeMemory()
+            val nativeUsed = try {
+                Debug.getNativeHeapAllocatedSize()
+            } catch (_: Throwable) {
+                0L
+            }
+            return javaUsed + nativeUsed
+        }
+
+        val before = withContext(Dispatchers.Default) { usedBytes() }
+        val canClearModelCache = !state.isGenerating
+        withContext(Dispatchers.Default) {
+            MidiPlayer.stop()
+            if (canClearModelCache) OnnxRunner.clearCache()
+        }
+        updateState {
+            it.copy(
+                lastPcm = null,
+                pianoNotes = emptyList(),
+            )
+        }
+        val after = withContext(Dispatchers.Default) {
+            System.gc()
+            System.runFinalization()
+            System.gc()
+            usedBytes()
+        }
+        val heapUsed = runtime.totalMemory() - runtime.freeMemory()
+        return RamReleaseResult(
+            freedBytes = (before - after).coerceAtLeast(0L),
+            heapUsedBytes = heapUsed.coerceAtLeast(0L),
+            heapMaxBytes = runtime.maxMemory(),
+        )
     }
 
     suspend fun exportDashboardPng(filesDir: File) {

@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,20 +43,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.microai.musicstudio.assets.AssetDownloadManager
 import com.microai.musicstudio.assets.AssetRegistry
+import com.microai.musicstudio.assets.DownloadState
+import com.microai.musicstudio.assets.DownloadStatus
 import com.microai.musicstudio.os.StorageAccess
 import com.microai.musicstudio.ui.StudioColors
 import com.microai.musicstudio.ui.components.OpenExternalIcon
 import com.microai.musicstudio.ui.components.TrashIcon
 import kotlinx.coroutines.delay
 import java.io.File
+import java.util.Locale
 
 /**
  * Bottom Sheet "Trạm tài nguyên 📦": quản lý model ONNX và SoundFont trong thư mục
  * /storage/emulated/0/music_model/ (ngoài cùng cấp Android/, không bị xóa khi gỡ app).
  *
  * Chức năng:
- *  - Danh sách preset model/SF2 với trạng thái: Chưa có / Đang tải / Đã có / Lỗi.
- *  - Nút tải + progress bar.
+ *  - Danh sách preset model/SF2 với trạng thái: Chưa có / Đang tải kèm % / Đã có / Lỗi.
+ *  - Thanh tiến độ + số byte đã tải + nút Huỷ tải.
+ *  - Thông báo lỗi rõ ràng (banner + inline) khi tải thất bại / file sai kích thước / mất mạng...
  *  - Ô nhập link tùy chỉnh + tên file + nút "Tải".
  *  - Danh sách file đã có trên máy + nút 🗑 Xoá.
  *  - Nút "Mở thư mục music_model" để user tự copy/paste file.
@@ -69,57 +75,42 @@ fun AssetManagerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val downloadManager = AssetDownloadManager.get(context)
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("microai_prefs", Context.MODE_PRIVATE)
+    }
 
     var customUrl by remember { mutableStateOf("") }
     var customName by remember { mutableStateOf("") }
     var isCustomTypeModel by remember { mutableStateOf(true) }
-    var customError by remember { mutableStateOf<String?>(null) }
-    var customStatus by remember { mutableStateOf<String?>(null) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
-    var refreshTick by remember { mutableStateOf(0) }
-
+    var customTargetPath by remember {
+        mutableStateOf(prefs.getString("last_custom_asset_target", null))
+    }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var permissionGranted by remember { mutableStateOf(StorageAccess.hasStoragePermission(context)) }
 
-    // Danh sách preset model
-    var modelItems by remember {
-        mutableStateOf(
-            AssetRegistry.PRESET_MODELS.map { preset ->
-                ModelItem(
-                    name = preset.name,
-                    displayName = preset.displayName,
-                    sizeBytes = preset.sizeBytes,
-                    defaultUrl = preset.defaultUrl,
-                    status = if (AssetRegistry.isModelInstalled(context, preset.name)) "Đã có" else "Chưa có",
-                    progress = 0f,
-                )
-            }
-        )
-    }
+    val modelsDir = AssetRegistry.modelsDir(context)
+    val soundfontsDir = AssetRegistry.soundfontsDir(context)
 
-    // Danh sách preset soundfont
-    var sf2Items by remember {
-        mutableStateOf(
-            AssetRegistry.PRESET_SOUNDFONTS.map { preset ->
-                Sf2Item(
-                    name = preset.name,
-                    displayName = preset.displayName,
-                    sizeBytes = preset.sizeBytes,
-                    defaultUrl = preset.defaultUrl,
-                    status = if (AssetRegistry.isSf2Installed(context, preset.name)) "Đã có" else "Chưa có",
-                    progress = 0f,
-                )
-            }
-        )
+    // Đọc snapshot state của manager để Compose tự recompose khi tiến độ / lỗi thay đổi.
+    val modelRows = AssetRegistry.PRESET_MODELS.map { preset ->
+        val file = File(modelsDir, preset.name)
+        Triple(preset, file, downloadManager.stateFor(file))
     }
+    val sf2Rows = AssetRegistry.PRESET_SOUNDFONTS.map { preset ->
+        val file = File(soundfontsDir, preset.name)
+        Triple(preset, file, downloadManager.stateFor(file))
+    }
+    val customTarget = customTargetPath?.let { File(it) }
+    val customState = customTarget?.let { downloadManager.stateFor(it) }
 
-    val updateModelItem: (String, (ModelItem) -> ModelItem) -> Unit = { name, transform ->
-        modelItems = modelItems.map { if (it.name == name) transform(it) else it }
-    }
-    val updateSf2Item: (String, (Sf2Item) -> Sf2Item) -> Unit = { name, transform ->
-        sf2Items = sf2Items.map { if (it.name == name) transform(it) else it }
-    }
+    // Tải thành công / thất bại / huỷ -> làm mới danh sách file đã có.
+    val downloadSignature = (
+        modelRows.map { it.third?.status } +
+            sf2Rows.map { it.third?.status } +
+            listOf(customState?.status)
+        ).joinToString("|") { it?.name ?: "-" }
 
-    // Poll quyền khi người dùng quay lại từ màn hình Cài đặt hệ thống.
     LaunchedEffect(Unit) {
         while (!permissionGranted) {
             delay(500)
@@ -129,20 +120,8 @@ fun AssetManagerSheet(
         }
     }
 
-    LaunchedEffect(permissionGranted) {
-        if (permissionGranted) {
-            modelItems = modelItems.map { item ->
-                if (item.status != "Đang tải" && AssetRegistry.isModelInstalled(context, item.name)) {
-                    item.copy(status = "Đã có", progress = 1f)
-                } else item
-            }
-            sf2Items = sf2Items.map { item ->
-                if (item.status != "Đang tải" && AssetRegistry.isSf2Installed(context, item.name)) {
-                    item.copy(status = "Đã có", progress = 1f)
-                } else item
-            }
-            refreshTick++
-        }
+    LaunchedEffect(downloadSignature, permissionGranted) {
+        refreshTick++
     }
 
     val installedModels = remember(refreshTick, permissionGranted) {
@@ -150,6 +129,51 @@ fun AssetManagerSheet(
     }
     val installedSf2 = remember(refreshTick, permissionGranted) {
         AssetRegistry.listInstalledSoundfonts(context)
+    }
+
+    val failedRows = (modelRows + sf2Rows).filter { row ->
+        row.third?.status == DownloadStatus.FAILED && !row.third?.error.isNullOrBlank()
+    }
+    val failureCandidates = mutableListOf<Pair<String, Long>>()
+    if (!actionError.isNullOrBlank()) {
+        failureCandidates.add(actionError!! to Long.MAX_VALUE)
+    }
+    failedRows.forEach { row ->
+        val state = row.third
+        failureCandidates.add(
+            "Tải ${row.second.name} thất bại: ${state?.error ?: "Lỗi không rõ"}" to
+                (state?.updatedAtMs ?: 0L)
+        )
+    }
+    if (customState?.status == DownloadStatus.FAILED && !customState.error.isNullOrBlank()) {
+        failureCandidates.add(
+            "Tải ${customTarget?.name ?: "file"} thất bại: ${customState.error}" to customState.updatedAtMs
+        )
+    }
+    val bannerError = failureCandidates.maxByOrNull { it.second }?.first
+
+    val dismissErrors: () -> Unit = {
+        actionError = null
+        (modelRows + sf2Rows).forEach { row ->
+            if (row.third?.status == DownloadStatus.FAILED) {
+                downloadManager.clearState(row.second)
+            }
+        }
+        customTarget?.let { file ->
+            if (downloadManager.stateFor(file)?.status == DownloadStatus.FAILED) {
+                downloadManager.clearState(file)
+            }
+        }
+    }
+
+    val deleteInstalled: (File) -> Unit = { file ->
+        val deleted = AssetRegistry.deleteFile(file)
+        if (!deleted && file.exists()) {
+            actionError = "Không xoá được ${file.name}. Hãy kiểm tra quyền truy cập bộ nhớ."
+        } else {
+            downloadManager.clearState(file)
+            refreshTick++
+        }
     }
 
     ModalBottomSheet(
@@ -210,134 +234,136 @@ fun AssetManagerSheet(
                 }
             }
 
-            downloadError?.let { err ->
-                Text(
-                    text = err,
-                    color = StudioColors.Error,
-                    fontSize = 11.sp,
-                )
+            if (!bannerError.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StudioColors.Error.copy(alpha = 0.14f))
+                        .border(1.dp, StudioColors.Error.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "CÓ LỖI KHI TẢI TÀI NGUYÊN",
+                        color = StudioColors.Error,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                    )
+                    Text(
+                        text = bannerError,
+                        color = StudioColors.TextPrimary,
+                        fontSize = 11.sp,
+                    )
+                    Button(onClick = { dismissErrors() }) {
+                        Text(
+                            text = "Đã hiểu",
+                            color = StudioColors.Background,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
 
             // ---- MODEL ----
             SectionTitle("MÔ HÌNH AI (ONNX)")
-            modelItems.forEach { item ->
+            modelRows.forEach { row ->
+                val preset = row.first
+                val file = row.second
+                val state = row.third
+                val length = if (file.isFile) file.length() else 0L
+                val installed = file.isFile && length > 1024L && length == preset.sizeBytes
+                val corrupt = !installed && file.isFile && length > 1024L
                 PresetRow(
-                    title = item.displayName,
-                    subtitle = "${item.name} · ${formatSize(item.sizeBytes)}",
-                    status = item.status,
-                    progress = item.progress,
-                    installEnabled = item.defaultUrl.isNotBlank() && permissionGranted,
+                    title = preset.displayName,
+                    subtitle = "${preset.name} · ${formatSize(preset.sizeBytes)}",
+                    installed = installed,
+                    corrupt = corrupt,
+                    state = state,
+                    installEnabled = preset.defaultUrl.isNotBlank() && permissionGranted,
                     onInstall = {
+                        actionError = null
                         if (!permissionGranted) {
-                            downloadError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
-                        } else if (item.defaultUrl.isBlank()) {
-                            downloadError = "Chưa có link tải cho ${item.name}"
+                            actionError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
+                        } else if (preset.defaultUrl.isBlank()) {
+                            actionError = "Chưa có link tải cho ${preset.name}"
                         } else {
-                            downloadError = null
-                            updateModelItem(item.name) { it.copy(status = "Đang tải", progress = 0f) }
                             downloadManager.download(
-                                url = item.defaultUrl,
-                                destFile = File(AssetRegistry.modelsDir(context), item.name),
-                                expectedSize = item.sizeBytes,
-                                listener = object : AssetDownloadManager.Listener {
-                                    override fun onStart(fileName: String, totalBytes: Long) {}
-                                    override fun onProgress(downloaded: Long, totalBytes: Long) {
-                                        val p = if (totalBytes > 0) downloaded.toFloat() / totalBytes else 0f
-                                        updateModelItem(item.name) { it.copy(progress = p.coerceIn(0f, 1f)) }
-                                    }
-                                    override fun onSuccess(file: File) {
-                                        updateModelItem(item.name) {
-                                            it.copy(status = "Đã có", progress = 1f)
-                                        }
-                                        refreshTick++
-                                    }
-                                    override fun onFailure(error: String) {
-                                        updateModelItem(item.name) {
-                                            it.copy(status = "Lỗi: $error", progress = 0f)
-                                        }
-                                    }
-                                },
+                                url = preset.defaultUrl,
+                                destFile = file,
+                                expectedSize = preset.sizeBytes,
                             )
                         }
                     },
+                    onCancel = { downloadManager.cancel(file) },
                     onSelect = {
-                        val file = File(AssetRegistry.modelsDir(context), item.name)
-                        if (file.isFile && file.length() > 1024L) {
+                        if (installed) {
                             onModelSelected(file.absolutePath)
                         } else {
-                            downloadError = "File ${item.name} chưa có trên máy."
-                            updateModelItem(item.name) { it.copy(status = "Chưa có", progress = 0f) }
+                            actionError = "File ${preset.name} không hợp lệ hoặc chưa đủ kích thước. Hãy tải lại."
                         }
                     },
                     onDelete = {
-                        val file = File(AssetRegistry.modelsDir(context), item.name)
-                        AssetRegistry.deleteFile(file)
-                        updateModelItem(item.name) {
-                            it.copy(status = if (file.exists()) "Lỗi: không xoá được" else "Chưa có", progress = 0f)
+                        actionError = null
+                        val deleted = AssetRegistry.deleteFile(file)
+                        if (!deleted && file.exists()) {
+                            actionError = "Không xoá được ${preset.name}. Hãy kiểm tra quyền bộ nhớ."
+                        } else {
+                            downloadManager.clearState(file)
+                            refreshTick++
                         }
-                        refreshTick++
                     },
                 )
             }
 
             // ---- SOUNDFONT ----
             SectionTitle("ÂM THANH (SF2 / SF3)")
-            sf2Items.forEach { item ->
+            sf2Rows.forEach { row ->
+                val preset = row.first
+                val file = row.second
+                val state = row.third
+                val length = if (file.isFile) file.length() else 0L
+                val installed = file.isFile && length > 1024L && length == preset.sizeBytes
+                val corrupt = !installed && file.isFile && length > 1024L
                 PresetRow(
-                    title = item.displayName,
-                    subtitle = "${item.name} · ${formatSize(item.sizeBytes)}",
-                    status = item.status,
-                    progress = item.progress,
-                    installEnabled = item.defaultUrl.isNotBlank() && permissionGranted,
+                    title = preset.displayName,
+                    subtitle = "${preset.name} · ${formatSize(preset.sizeBytes)}",
+                    installed = installed,
+                    corrupt = corrupt,
+                    state = state,
+                    installEnabled = preset.defaultUrl.isNotBlank() && permissionGranted,
                     onInstall = {
+                        actionError = null
                         if (!permissionGranted) {
-                            downloadError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
-                        } else if (item.defaultUrl.isBlank()) {
-                            downloadError = "Chưa có link tải cho ${item.name}"
+                            actionError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
+                        } else if (preset.defaultUrl.isBlank()) {
+                            actionError = "Chưa có link tải cho ${preset.name}"
                         } else {
-                            downloadError = null
-                            updateSf2Item(item.name) { it.copy(status = "Đang tải", progress = 0f) }
                             downloadManager.download(
-                                url = item.defaultUrl,
-                                destFile = File(AssetRegistry.soundfontsDir(context), item.name),
-                                expectedSize = item.sizeBytes,
-                                listener = object : AssetDownloadManager.Listener {
-                                    override fun onStart(fileName: String, totalBytes: Long) {}
-                                    override fun onProgress(downloaded: Long, totalBytes: Long) {
-                                        val p = if (totalBytes > 0) downloaded.toFloat() / totalBytes else 0f
-                                        updateSf2Item(item.name) { it.copy(progress = p.coerceIn(0f, 1f)) }
-                                    }
-                                    override fun onSuccess(file: File) {
-                                        updateSf2Item(item.name) {
-                                            it.copy(status = "Đã có", progress = 1f)
-                                        }
-                                        refreshTick++
-                                    }
-                                    override fun onFailure(error: String) {
-                                        updateSf2Item(item.name) {
-                                            it.copy(status = "Lỗi: $error", progress = 0f)
-                                        }
-                                    }
-                                },
+                                url = preset.defaultUrl,
+                                destFile = file,
+                                expectedSize = preset.sizeBytes,
                             )
                         }
                     },
+                    onCancel = { downloadManager.cancel(file) },
                     onSelect = {
-                        val file = File(AssetRegistry.soundfontsDir(context), item.name)
-                        if (file.isFile && file.length() > 1024L) {
+                        if (installed) {
                             onSf2Selected(file.absolutePath)
                         } else {
-                            downloadError = "File ${item.name} chưa có trên máy."
-                            updateSf2Item(item.name) { it.copy(status = "Chưa có", progress = 0f) }
+                            actionError = "File ${preset.name} không hợp lệ hoặc chưa đủ kích thước. Hãy tải lại."
                         }
                     },
                     onDelete = {
-                        val file = File(AssetRegistry.soundfontsDir(context), item.name)
-                        AssetRegistry.deleteFile(file)
-                        updateSf2Item(item.name) {
-                            it.copy(status = if (file.exists()) "Lỗi: không xoá được" else "Chưa có", progress = 0f)
+                        actionError = null
+                        val deleted = AssetRegistry.deleteFile(file)
+                        if (!deleted && file.exists()) {
+                            actionError = "Không xoá được ${preset.name}. Hãy kiểm tra quyền bộ nhớ."
+                        } else {
+                            downloadManager.clearState(file)
+                            refreshTick++
                         }
-                        refreshTick++
                     },
                 )
             }
@@ -352,7 +378,7 @@ fun AssetManagerSheet(
                     value = customUrl,
                     onValueChange = {
                         customUrl = it
-                        customError = null
+                        actionError = null
                     },
                     label = { Text(text = "URL file (HuggingFace resolve/main / GitHub raw)", color = StudioColors.TextSecondary) },
                     modifier = Modifier.weight(1f),
@@ -363,7 +389,7 @@ fun AssetManagerSheet(
                     value = customName,
                     onValueChange = {
                         customName = it
-                        customError = null
+                        actionError = null
                     },
                     label = { Text(text = "Tên file", color = StudioColors.TextSecondary) },
                     modifier = Modifier.width(120.dp),
@@ -373,6 +399,7 @@ fun AssetManagerSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Switch(
                     checked = isCustomTypeModel,
@@ -388,26 +415,25 @@ fun AssetManagerSheet(
                     text = if (isCustomTypeModel) "Model ONNX" else "SoundFont",
                     color = StudioColors.TextSecondary,
                     fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        customError = null
-                        customStatus = null
+                        actionError = null
                         if (!permissionGranted) {
-                            customError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
+                            actionError = "Hãy cấp quyền truy cập bộ nhớ trước khi tải."
                             return@Button
                         }
                         val url = customUrl.trim()
                         val rawName = customName.trim()
                         when {
                             url.isBlank() || !(url.startsWith("http://") || url.startsWith("https://")) -> {
-                                customError = "URL không hợp lệ (phải bắt đầu bằng http:// hoặc https://)"
+                                actionError = "URL không hợp lệ (phải bắt đầu bằng http:// hoặc https://)"
                             }
                             rawName.isBlank() || rawName == "." || rawName == ".." ||
                                 rawName.contains('/') || rawName.contains('\\') ||
                                 rawName.startsWith(".") -> {
-                                customError = "Tên file không hợp lệ (không được chứa /, \\ hoặc bắt đầu bằng dấu chấm)"
+                                actionError = "Tên file không hợp lệ (không được chứa /, \\ hoặc bắt đầu bằng dấu chấm)"
                             }
                             else -> {
                                 val destName = when {
@@ -415,36 +441,15 @@ fun AssetManagerSheet(
                                     isCustomTypeModel -> "$rawName.onnx"
                                     else -> "$rawName.sf2"
                                 }
-                                val targetDir = if (isCustomTypeModel) {
-                                    AssetRegistry.modelsDir(context)
-                                } else {
-                                    AssetRegistry.soundfontsDir(context)
-                                }
+                                val targetDir = if (isCustomTypeModel) modelsDir else soundfontsDir
                                 val dest = File(targetDir, destName)
-                                customStatus = "Đang tải $destName..."
+                                customTargetPath = dest.absolutePath
+                                prefs.edit().putString("last_custom_asset_target", dest.absolutePath).apply()
                                 downloadManager.download(
                                     url = url,
                                     destFile = dest,
-                                    expectedSize = -1,
-                                    listener = object : AssetDownloadManager.Listener {
-                                        override fun onStart(fileName: String, totalBytes: Long) {
-                                            customStatus = "Đang tải $fileName..."
-                                        }
-                                        override fun onProgress(downloaded: Long, totalBytes: Long) {
-                                            if (totalBytes > 0) {
-                                                val pct = ((downloaded * 100) / totalBytes).coerceIn(0, 100)
-                                                customStatus = "Đang tải $destName... $pct%"
-                                            }
-                                        }
-                                        override fun onSuccess(file: File) {
-                                            customStatus = "Đã tải: ${file.name}"
-                                            refreshTick++
-                                        }
-                                        override fun onFailure(error: String) {
-                                            customStatus = null
-                                            customError = error
-                                        }
-                                    },
+                                    expectedSize = -1L,
+                                    overwriteExisting = true,
                                 )
                             }
                         }
@@ -453,11 +458,88 @@ fun AssetManagerSheet(
                     Text(text = "Tải", color = StudioColors.Background, fontWeight = FontWeight.Bold)
                 }
             }
-            customStatus?.let { msg ->
-                Text(text = msg, color = StudioColors.Primary, fontSize = 11.sp)
-            }
-            customError?.let { err ->
-                Text(text = err, color = StudioColors.Error, fontSize = 11.sp)
+
+            // Tiến độ / trạng thái / lỗi của file tùy chỉnh
+            if (customTarget != null && customState != null) {
+                when {
+                    customState.isActive -> {
+                        val percent = customState.percent
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioColors.SurfaceElevated)
+                                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (customState.status == DownloadStatus.VERIFYING) {
+                                    "Đang kiểm tra ${customTarget.name}..."
+                                } else if (percent != null) {
+                                    "Đang tải ${customTarget.name}... $percent%"
+                                } else {
+                                    "Đang tải ${customTarget.name}..."
+                                },
+                                color = StudioColors.Primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val progress = customState.progress
+                            if (customState.status == DownloadStatus.VERIFYING) {
+                                ProgressBar(1f)
+                            } else if (progress != null) {
+                                ProgressBar(progress)
+                                Text(
+                                    text = "${formatSize(customState.downloadedBytes)} / ${formatSize(customState.totalBytes)}",
+                                    color = StudioColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                )
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = StudioColors.Primary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Đã tải ${formatSize(customState.downloadedBytes)}",
+                                        color = StudioColors.TextSecondary,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                            Button(onClick = { downloadManager.cancel(customTarget) }) {
+                                Text(text = "Huỷ tải", color = StudioColors.Background, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    customState.status == DownloadStatus.SUCCESS -> {
+                        Text(
+                            text = "Đã tải: ${customTarget.name} (${formatSize(customTarget.length())})",
+                            color = StudioColors.Success,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    customState.status == DownloadStatus.CANCELLED -> {
+                        Text(
+                            text = "Đã huỷ tải ${customTarget.name}",
+                            color = StudioColors.Warning,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    customState.status == DownloadStatus.FAILED -> {
+                        Text(
+                            text = "Lỗi: ${customState.error ?: "Không rõ nguyên nhân"}",
+                            color = StudioColors.Error,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    else -> Unit
+                }
             }
 
             // ---- File đã có ----
@@ -471,13 +553,7 @@ fun AssetManagerSheet(
                         size = formatSize(file.length()),
                         type = "Model",
                         onOpen = { onModelSelected(file.absolutePath) },
-                        onDelete = {
-                            AssetRegistry.deleteFile(file)
-                            updateModelItem(file.name) {
-                                it.copy(status = "Chưa có", progress = 0f)
-                            }
-                            refreshTick++
-                        },
+                        onDelete = { deleteInstalled(file) },
                     )
                 }
                 installedSf2.forEach { file ->
@@ -486,13 +562,7 @@ fun AssetManagerSheet(
                         size = formatSize(file.length()),
                         type = "SF2/SF3",
                         onOpen = { onSf2Selected(file.absolutePath) },
-                        onDelete = {
-                            AssetRegistry.deleteFile(file)
-                            updateSf2Item(file.name) {
-                                it.copy(status = "Chưa có", progress = 0f)
-                            }
-                            refreshTick++
-                        },
+                        onDelete = { deleteInstalled(file) },
                     )
                 }
             }
@@ -527,8 +597,27 @@ private fun SectionTitle(text: String) {
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp,
         )
-        androidx.compose.foundation.layout.Box(
+        Box(
             modifier = Modifier.fillMaxWidth().height(1.dp).background(StudioColors.Border),
+        )
+    }
+}
+
+@Composable
+private fun ProgressBar(fraction: Float) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(StudioColors.Border),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(StudioColors.Primary),
         )
     }
 }
@@ -537,19 +626,37 @@ private fun SectionTitle(text: String) {
 private fun PresetRow(
     title: String,
     subtitle: String,
-    status: String,
-    progress: Float,
+    installed: Boolean,
+    corrupt: Boolean,
+    state: DownloadState?,
+    installEnabled: Boolean,
     onInstall: () -> Unit,
+    onCancel: () -> Unit,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
-    installEnabled: Boolean = true,
 ) {
+    val running = state?.isActive == true
+    val verifying = state?.status == DownloadStatus.VERIFYING
+    val failed = !installed && state?.status == DownloadStatus.FAILED
+    val cancelled = !installed && state?.status == DownloadStatus.CANCELLED
+    val percent = state?.percent
+    val statusText = when {
+        verifying -> "Đang kiểm tra file..."
+        running -> if (percent != null) "Đang tải $percent%" else "Đang tải..."
+        installed -> "Đã có"
+        failed -> "Lỗi tải"
+        corrupt -> "File không hợp lệ"
+        cancelled -> "Đã huỷ"
+        else -> "Chưa có"
+    }
     val statusColor = when {
-        status == "Đã có" -> StudioColors.Success
-        status == "Đang tải" -> StudioColors.Primary
-        status.startsWith("Lỗi") -> StudioColors.Error
+        verifying || running -> StudioColors.Primary
+        installed -> StudioColors.Success
+        failed -> StudioColors.Error
+        corrupt || cancelled -> StudioColors.Warning
         else -> StudioColors.TextMuted
     }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -564,41 +671,98 @@ private fun PresetRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = title, color = StudioColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = title,
+                    color = StudioColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Text(text = subtitle, color = StudioColors.TextSecondary, fontSize = 10.sp)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(text = status, color = statusColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                if (status == "Đang tải") {
+            Text(
+                text = statusText,
+                color = statusColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        if (running) {
+            val progress = state?.progress
+            if (verifying) {
+                ProgressBar(1f)
+                Text(
+                    text = "Đang kiểm tra toàn vẹn file đã tải...",
+                    color = StudioColors.TextSecondary,
+                    fontSize = 10.sp,
+                )
+            } else if (progress != null) {
+                ProgressBar(progress)
+                Text(
+                    text = "${formatSize(state?.downloadedBytes ?: 0L)} / ${formatSize(state?.totalBytes ?: -1L)} · ${percent ?: 0}%",
+                    color = StudioColors.TextSecondary,
+                    fontSize = 10.sp,
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     CircularProgressIndicator(
-                        progress = { progress.coerceIn(0f, 1f) },
                         color = StudioColors.Primary,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(14.dp),
                     )
+                    Text(
+                        text = "Đã tải ${formatSize(state?.downloadedBytes ?: 0L)}",
+                        color = StudioColors.TextSecondary,
+                        fontSize = 10.sp,
+                    )
                 }
             }
         }
+
+        if (failed && !state?.error.isNullOrBlank()) {
+            Text(
+                text = "Lỗi: ${state?.error}",
+                color = StudioColors.Error,
+                fontSize = 10.sp,
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Button(
-                onClick = {
-                    if (status == "Đã có") onSelect() else onInstall()
-                },
-                enabled = status != "Đang tải" && (status == "Đã có" || installEnabled),
-            ) {
-                Text(
-                    text = if (status == "Đã có") "Chọn" else "Tải",
-                    color = StudioColors.Background,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            if (status == "Đã có") {
-                IconButton(onClick = onDelete) {
-                    TrashIcon(color = StudioColors.Error, size = 18.dp)
+            if (running) {
+                Button(onClick = onCancel) {
+                    Text(
+                        text = "Huỷ tải",
+                        color = StudioColors.Background,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else {
+                Button(
+                    onClick = { if (installed) onSelect() else onInstall() },
+                    enabled = installed || installEnabled,
+                ) {
+                    Text(
+                        text = when {
+                            installed -> "Chọn"
+                            failed || corrupt || cancelled -> "Tải lại"
+                            else -> "Tải"
+                        },
+                        color = StudioColors.Background,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (installed) {
+                    IconButton(onClick = onDelete) {
+                        TrashIcon(color = StudioColors.Error, size = 18.dp)
+                    }
                 }
             }
         }
@@ -638,15 +802,16 @@ private fun InstalledFileRow(
 }
 
 private fun formatSize(bytes: Long): String {
-    if (bytes <= 0) return "—"
-    val units = listOf("B", "KB", "MB", "GB")
+    if (bytes < 0L) return "—"
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
     var size = bytes.toDouble()
-    var unitIdx = 0
-    while (size >= 1024 && unitIdx < units.size - 1) {
-        size /= 1024
+    var unitIdx = -1
+    while (size >= 1024.0 && unitIdx < units.lastIndex) {
+        size /= 1024.0
         unitIdx++
     }
-    return "${"%.1f".format(size)} ${units[unitIdx]}"
+    return String.format(Locale.US, "%.1f %s", size, units[unitIdx])
 }
 
 /** Mở thư mục music_model/ bằng DocumentsUI (content URI, không dùng Uri.fromFile). */
@@ -681,21 +846,3 @@ private fun openFolder(context: Context) {
         }
     }
 }
-
-private data class ModelItem(
-    val name: String,
-    val displayName: String,
-    val sizeBytes: Long,
-    val defaultUrl: String,
-    var status: String,
-    var progress: Float,
-)
-
-private data class Sf2Item(
-    val name: String,
-    val displayName: String,
-    val sizeBytes: Long,
-    val defaultUrl: String,
-    var status: String,
-    var progress: Float,
-)

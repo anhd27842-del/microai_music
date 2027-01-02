@@ -94,7 +94,12 @@ object AssetRegistry {
         val tmp = File(dir, assetName + ".part")
         try {
             val target = File(dir, assetName)
-            if (target.isFile && target.length() > MIN_VALID_SIZE) return
+            val expectedSize = PRESET_MODELS.firstOrNull { it.name == assetName }?.sizeBytes
+                ?: PRESET_SOUNDFONTS.firstOrNull { it.name == assetName }?.sizeBytes
+                ?: -1L
+            if (target.isFile && target.length() > MIN_VALID_SIZE &&
+                (expectedSize <= 0L || target.length() == expectedSize)
+            ) return
             val assets = try {
                 context.assets.list("") ?: emptyArray()
             } catch (_: Exception) {
@@ -104,7 +109,9 @@ object AssetRegistry {
             context.assets.open(assetName).use { input ->
                 tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
             }
-            if (tmp.length() > MIN_VALID_SIZE) {
+            if (tmp.length() > MIN_VALID_SIZE &&
+                (expectedSize <= 0L || tmp.length() == expectedSize)
+            ) {
                 if (target.exists()) target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
@@ -131,23 +138,39 @@ object AssetRegistry {
         return File(soundfontsDir(context), PRESET_SOUNDFONTS.first().name).absolutePath
     }
 
-    /** Kiểm tra file model preset đã có chưa (và có kích thước hợp lệ). */
-    fun isModelInstalled(context: Context, name: String = PRESET_MODELS.first().name): Boolean {
-        val f = File(modelsDir(context), name)
-        return f.isFile && f.length() > 1024L
+    /** File có kích thước hợp lệ; preset còn phải khớp đúng kích thước đã ghim. */
+    private fun isValidAssetFile(file: File, expectedSize: Long = -1L): Boolean {
+        return file.isFile && file.length() > MIN_VALID_SIZE &&
+            (expectedSize <= 0L || file.length() == expectedSize)
     }
 
-    /** Kiểm tra file soundfont preset đã có chưa. */
+    /** Kiểm tra file model có hợp lệ không (preset phải đúng kích thước). */
+    fun isValidModelFile(file: File): Boolean {
+        val expected = PRESET_MODELS.firstOrNull { it.name == file.name }?.sizeBytes ?: -1L
+        return isValidAssetFile(file, expected)
+    }
+
+    /** Kiểm tra file SoundFont có hợp lệ không (preset phải đúng kích thước). */
+    fun isValidSoundfontFile(file: File): Boolean {
+        val expected = PRESET_SOUNDFONTS.firstOrNull { it.name == file.name }?.sizeBytes ?: -1L
+        return isValidAssetFile(file, expected)
+    }
+
+    /** Kiểm tra file model preset đã có chưa (đúng kích thước). */
+    fun isModelInstalled(context: Context, name: String = PRESET_MODELS.first().name): Boolean {
+        return isValidModelFile(File(modelsDir(context), name))
+    }
+
+    /** Kiểm tra file soundfont preset đã có chưa (đúng kích thước). */
     fun isSf2Installed(context: Context, name: String = PRESET_SOUNDFONTS.first().name): Boolean {
-        val f = File(soundfontsDir(context), name)
-        return f.isFile && f.length() > 1024L
+        return isValidSoundfontFile(File(soundfontsDir(context), name))
     }
 
     /** Liệt kê file model đã có trong thư mục models/. */
     fun listInstalledModels(context: Context): List<File> {
         val dir = modelsDir(context)
         return dir.listFiles()
-            ?.filter { it.isFile && it.length() > 1024L && (it.name.endsWith(".onnx", ignoreCase = true) || it.name.endsWith(".ptl", ignoreCase = true)) }
+            ?.filter { it.isFile && isValidModelFile(it) && (it.name.endsWith(".onnx", ignoreCase = true) || it.name.endsWith(".ptl", ignoreCase = true)) }
             ?.sortedBy { it.name }
             ?: emptyList()
     }
@@ -156,7 +179,7 @@ object AssetRegistry {
     fun listInstalledSoundfonts(context: Context): List<File> {
         val dir = soundfontsDir(context)
         return dir.listFiles()
-            ?.filter { it.isFile && it.length() > 1024L && (it.name.endsWith(".sf2", ignoreCase = true) || it.name.endsWith(".sf3", ignoreCase = true)) }
+            ?.filter { it.isFile && isValidSoundfontFile(it) && (it.name.endsWith(".sf2", ignoreCase = true) || it.name.endsWith(".sf3", ignoreCase = true)) }
             ?.sortedBy { it.name }
             ?: emptyList()
     }
