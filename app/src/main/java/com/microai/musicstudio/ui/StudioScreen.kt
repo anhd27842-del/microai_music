@@ -13,6 +13,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -25,10 +26,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.microai.musicstudio.MidiPlayer
 import com.microai.musicstudio.MusicViewModel
-import com.microai.musicstudio.PtlModelBridge
+import com.microai.musicstudio.assets.AssetRegistry
+import com.microai.musicstudio.export.AudioExporter
 import com.microai.musicstudio.os.DeviceGuard
 import com.microai.musicstudio.os.GenerationWorker
 import com.microai.musicstudio.os.ShareHelper
+import com.microai.musicstudio.os.StorageAccess
 import com.microai.musicstudio.saveToDownloads
 import com.microai.musicstudio.ui.components.ActionButtonsGrid
 import com.microai.musicstudio.ui.components.CriticBar
@@ -37,14 +40,20 @@ import com.microai.musicstudio.ui.components.ParamChipsGrid
 import com.microai.musicstudio.ui.components.PianoRollCanvas
 import com.microai.musicstudio.ui.components.StudioTopBar
 import com.microai.musicstudio.ui.components.WaveformCard
+import com.microai.musicstudio.ui.sheets.AssetManagerSheet
 import com.microai.musicstudio.ui.sheets.DnaSheet
 import com.microai.musicstudio.ui.sheets.MixSheet
+import com.microai.musicstudio.ui.sheets.SettingsSheet
 import com.microai.musicstudio.ui.sheets.StudioFeaturesSheet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Màn hình chính Dark Studio Pro (1 màn hình, 1 tay, 3 tầng):
- * - Có thanh chọn nguồn sinh nhạc rõ ràng: AI Model (.ptl) hoặc Python thuần.
+ * - Có thanh chọn nguồn sinh nhạc rõ ràng: AI Model (ONNX) hoặc Python thuần.
  * - Đồng bộ playhead & hiệu ứng bụi màu bay lên trực tiếp với luồng phát MidiPlayer thực tế.
  */
 @Composable
@@ -64,11 +73,34 @@ fun StudioScreen(
     var showMixSheet by remember { mutableStateOf(false) }
     var showDnaSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showAssetManagerSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
 
     var isPlaying by remember { mutableStateOf(false) }
     var playProgress by remember { mutableFloatStateOf(0f) }
+    var storageGranted by remember { mutableStateOf(StorageAccess.hasStoragePermission(context)) }
+    var assetRevision by remember { mutableIntStateOf(0) }
 
-    val ptlAssetAvailable = remember { PtlModelBridge.isModelAssetAvailable(context) }
+    val aiModelAvailable = remember(
+        vm.state.selectedModelPath,
+        showAssetManagerSheet,
+        storageGranted,
+        assetRevision,
+        vm.state.lastInfo,
+        vm.state.lastError,
+    ) {
+        vm.resolvedModelFile(context).let { it.isFile && it.length() > 1024L }
+    }
+    val resolvedSf2Path = remember(
+        vm.state.selectedSf2Path,
+        storageGranted,
+        assetRevision,
+        vm.state.lastInfo,
+        vm.state.lastError,
+        showSettingsSheet,
+    ) {
+        vm.sf2Path(context)
+    }
 
     val moods = listOf("thư giãn", "vui", "buồn", "sôi động", "lãng mạn", "epic", "huyền bí")
     val keys = listOf("C", "Am", "Dm", "Em", "F", "G", "Bm", "A")
@@ -80,10 +112,39 @@ fun StudioScreen(
         "edm_four_on_floor", "reggae_skank", "funk_sync", "afrobeat", "latin_son",
     )
 
+    LaunchedEffect(Unit) {
+        vm.restoreSettings(context)
+        if (storageGranted) {
+            withContext(Dispatchers.IO) { AssetRegistry.importBundledAssets(context) }
+            assetRevision++
+        } else {
+            StorageAccess.requestStoragePermission(context)
+            vm.showInfo("Cần cấp quyền truy cập bộ nhớ để lưu model/SF2 tại /storage/emulated/0/music_model/")
+        }
+        // Theo dõi khi người dùng quay lại sau khi cấp quyền trong Cài đặt hệ thống.
+        if (!storageGranted) {
+            while (true) {
+                delay(1000)
+                val now = withContext(Dispatchers.IO) { StorageAccess.hasStoragePermission(context) }
+                if (now) {
+                    storageGranted = true
+                    withContext(Dispatchers.IO) { AssetRegistry.importBundledAssets(context) }
+                    assetRevision++
+                    vm.showInfo("Đã cấp quyền truy cập bộ nhớ")
+                    break
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { MidiPlayer.stop() }
+    }
+
     // Cập nhật thông số pin & nhiệt độ khi mở Cài đặt
     LaunchedEffect(showToolsSheet) {
         if (showToolsSheet) {
-            val snap = DeviceGuard.snapshot(context)
+            val snap = withContext(Dispatchers.IO) { DeviceGuard.snapshot(context) }
             vm.updateDeviceTelemetry(snap.batteryPct, snap.isCharging, snap.thermalLabel)
         }
     }
@@ -110,26 +171,63 @@ fun StudioScreen(
 
     fun playMidi(path: String?) {
         path ?: return
-        val ok = MidiPlayer.play(
-            midiPath = path,
-            sf2Path = MidiPlayer.sf2Path(context),
-            onPcmReady = { pcm ->
-                scope.launch { vm.updatePcm(pcm) }
-            },
-            onProgress = { progress ->
-                playProgress = progress
-            },
-            onComplete = {
+        scope.launch {
+            val selectedSf2 = vm.sf2Path(context)
+            val sf2 = withContext(Dispatchers.IO) {
+                MidiPlayer.sf2Path(context, selectedSf2)
+            }
+            if (!File(sf2).isFile || File(sf2).length() <= 1024L) {
                 isPlaying = false
                 playProgress = 0f
-            },
-        )
-        if (ok) {
-            playProgress = 0f
-            isPlaying = true
-        } else {
-            isPlaying = false
-            vm.showError("Không phát được âm thanh. Kiểm tra file TimGM6mb.sf2 trong assets.")
+                vm.showError("Chưa có SoundFont. Hãy cấp quyền bộ nhớ và tải TimGM6mb.sf2 trong Trạm tài nguyên 📦.")
+                return@launch
+            }
+            val ok = MidiPlayer.play(
+                midiPath = path,
+                sf2Path = sf2,
+                onPcmReady = { pcm -> vm.updatePcm(pcm) },
+                onProgress = { progress -> playProgress = progress },
+                onComplete = {
+                    isPlaying = false
+                    playProgress = 0f
+                },
+                onError = { msg ->
+                    isPlaying = false
+                    playProgress = 0f
+                    vm.showError(msg)
+                },
+            )
+            if (ok) {
+                playProgress = 0f
+                isPlaying = true
+            } else {
+                isPlaying = false
+            }
+        }
+    }
+
+    val exportWav: () -> Unit = {
+        scope.launch {
+            val midiPath = vm.state.lastMidiPath
+            if (midiPath == null) {
+                vm.showError("Chưa có MIDI để xuất WAV")
+                return@launch
+            }
+            val selectedSf2 = vm.sf2Path(context)
+            val sf2 = withContext(Dispatchers.IO) {
+                MidiPlayer.sf2Path(context, selectedSf2)
+            }
+            val wavPath = AudioExporter.exportMidiToWav(
+                context = context,
+                midiPath = midiPath,
+                sf2Path = sf2,
+                outName = null,
+            )
+            if (wavPath != null) {
+                vm.showInfo("Đã xuất WAV: $wavPath")
+            } else {
+                vm.showError("Không xuất được WAV (thiếu SF2/MIDI hoặc chưa có quyền bộ nhớ)")
+            }
         }
     }
 
@@ -161,7 +259,7 @@ fun StudioScreen(
         ) {
             // Tầng 1: TopBar + Bộ chọn Engine + 5 Chip thông số
             StudioTopBar(
-                ptlActive = vm.state.usePtlModel,
+                aiActive = vm.state.useAiModel,
                 privacyMode = vm.state.tools.privacyMode,
                 onOpenMix = {
                     scope.launch { vm.loadMixInfo() }
@@ -172,12 +270,14 @@ fun StudioScreen(
                     showDnaSheet = true
                 },
                 onOpenStudioTools = { showToolsSheet = true },
+                onOpenAssetManager = { showAssetManagerSheet = true },
+                onOpenSettings = { showSettingsSheet = true },
             )
 
             EngineModeSelector(
-                usePtlModel = vm.state.usePtlModel,
-                ptlAssetAvailable = ptlAssetAvailable,
-                onSelectMode = { usePtl -> vm.setEngineMode(context, usePtl) },
+                useAiModel = vm.state.useAiModel,
+                aiModelAvailable = aiModelAvailable,
+                onSelectMode = { useAi -> vm.setEngineMode(context, useAi) },
             )
 
             ParamChipsGrid(
@@ -245,6 +345,24 @@ fun StudioScreen(
                         }
                     }
                 },
+                onGenerateAi = {
+                    scope.launch {
+                        val prevPath = vm.state.lastMidiPath
+                        val st = vm.generateQuickAi(
+                            context = context,
+                            mood = mood,
+                            key = key,
+                            bpm = bpm,
+                            instrument = instrument,
+                            groove = groove,
+                            durationSec = 8,
+                            filesDir = context.filesDir,
+                        )
+                        if (st.lastError == null && st.lastMidiPath != null && st.lastMidiPath != prevPath) {
+                            playMidi(st.lastMidiPath)
+                        }
+                    }
+                },
                 onVary = {
                     scope.launch {
                         val prevPath = vm.state.lastMidiPath
@@ -282,9 +400,13 @@ fun StudioScreen(
                     }
                 },
                 onSave = {
-                    val saved = saveToDownloads(context, vm.state.lastMidiPath)
-                    vm.showInfo(if (saved) "Đã lưu file MIDI vào thư mục Downloads" else "Không lưu được file MIDI")
+                    scope.launch {
+                        val midiPath = vm.state.lastMidiPath
+                        val saved = withContext(Dispatchers.IO) { saveToDownloads(context, midiPath) }
+                        vm.showInfo(if (saved) "Đã lưu file MIDI vào Downloads/MicroAI Studio" else "Không lưu được file MIDI")
+                    }
                 },
+                onExportWav = exportWav,
             )
         }
     }
@@ -294,7 +416,10 @@ fun StudioScreen(
             tracks = vm.state.mixTracks,
             onVolumeChange = { name, v -> vm.updateTrackVolume(name, v) },
             onPanChange = { name, p -> vm.updateTrackPan(name, p) },
-            onDismiss = { showMixSheet = false },
+            onDismiss = {
+                showMixSheet = false
+                scope.launch { vm.applyMixSettings() }
+            },
         )
     }
 
@@ -327,11 +452,11 @@ fun StudioScreen(
     if (showToolsSheet) {
         StudioFeaturesSheet(
             tools = vm.state.tools,
-            usePtlModel = vm.state.usePtlModel,
-            ptlAssetAvailable = ptlAssetAvailable,
+            useAiModel = vm.state.useAiModel,
+            aiModelAvailable = aiModelAvailable,
             hasTrack = vm.state.lastMidiPath != null,
             hasPrevTrack = vm.state.prevMidiPath != null,
-            onSelectEngineMode = { usePtl -> vm.setEngineMode(context, usePtl) },
+            onSelectEngineMode = { useAi -> vm.setEngineMode(context, useAi) },
             onUpdateTools = { vm.updateTools(it) },
             onShareMidi = {
                 val ok = ShareHelper.shareMidi(context, vm.state.lastMidiPath)
@@ -346,6 +471,47 @@ fun StudioScreen(
             },
             onExplainCurrent = { scope.launch { vm.explainCurrentTrack(mood, key, bpm, groove) } },
             onDismiss = { showToolsSheet = false },
+        )
+    }
+
+    if (showAssetManagerSheet) {
+        AssetManagerSheet(
+            context = context,
+            onModelSelected = { path ->
+                vm.selectModel(context, path)
+                showAssetManagerSheet = false
+            },
+            onSf2Selected = { path ->
+                vm.selectSf2(context, path)
+                showAssetManagerSheet = false
+            },
+            onDismiss = { showAssetManagerSheet = false },
+        )
+    }
+
+    if (showSettingsSheet) {
+        SettingsSheet(
+            context = context,
+            useAiModel = vm.state.useAiModel,
+            aiModelAvailable = aiModelAvailable,
+            onModeChange = { useAi -> vm.setEngineMode(context, useAi) },
+            maxNewTokens = vm.state.maxNewTokens,
+            onMaxNewTokensChange = { vm.setMaxNewTokens(context, it) },
+            sf2FilePath = resolvedSf2Path,
+            onOpenAssetManager = {
+                showSettingsSheet = false
+                showAssetManagerSheet = true
+            },
+            onExportWav = exportWav,
+            onRefreshModel = {
+                vm.refreshModel(context)
+                val model = vm.resolvedModelFile(context)
+                if (!model.isFile || model.length() <= 1024L) {
+                    showSettingsSheet = false
+                    showAssetManagerSheet = true
+                }
+            },
+            onDismiss = { showSettingsSheet = false },
         )
     }
 }

@@ -316,8 +316,27 @@ def generate_quick(mood: str = "thư giãn", key: str = "C", bpm: int = 100,
     }
 
 
+def _normalize_model_tokens(model_tokens) -> List[int]:
+    """Chuẩn hoá token đầu vào từ Kotlin/Chaquopy (list, array hoặc chuỗi '1,2,3')."""
+    if model_tokens is None:
+        return []
+    if isinstance(model_tokens, str):
+        raw = [x for x in model_tokens.replace(";", ",").replace(" ", ",").split(",") if x]
+        try:
+            return [int(float(x)) for x in raw]
+        except Exception:
+            return []
+    out: List[int] = []
+    try:
+        for tok in model_tokens:
+            out.append(int(tok))
+    except Exception:
+        return out
+    return out
+
+
 def _tokens_to_melody_notes(model_tokens: List[int], spec: MusicSpec, total_beats: float) -> List[Tuple[float, float, int, int]]:
-    """Chuyển trực tiếp chuỗi token từ model AI.ptl thành giai điệu theo thang âm & nhịp."""
+    """Chuyển trực tiếp chuỗi token từ model AI (ONNX) thành giai điệu theo thang âm & nhịp."""
     from .constants import SCALES
 
     scale_pcs = SCALES.get(getattr(spec, "scale_type", "major"), [0, 2, 4, 5, 7, 9, 11])
@@ -366,7 +385,7 @@ def generate_quick_studio(
     model_tokens: Optional[List[int]] = None,
     engine_mode: str = "python",
 ) -> Dict:
-    """Extended mobile wrapper: hỗ trợ bắt buộc dùng token AI.ptl khi engine_mode='ptl'."""
+    """Extended mobile wrapper: bắt buộc dùng token AI (ONNX) khi engine_mode='onnx' ('ptl' là alias cũ)."""
     from . import studio_features as sf
     from .harmony_engine import HarmonyEngine
     from .quality_gate import QualityGate
@@ -380,12 +399,13 @@ def generate_quick_studio(
 
     out_path = str(midi_path or Path(f"./output_{spec.seed}.mid"))
 
-    use_ptl = str(engine_mode).lower() == "ptl"
-    if use_ptl:
-        if not model_tokens or len(model_tokens) < 4:
-            raise ValueError("Chế độ AI Model (.ptl) yêu cầu token hợp lệ từ model. Không tự chuyển về Python thuần.")
+    use_ai = str(engine_mode).lower() in ("onnx", "ptl")
+    if use_ai:
+        tokens = _normalize_model_tokens(model_tokens)
+        if len(tokens) < 4:
+            raise ValueError("Chế độ AI Model (ONNX) yêu cầu token hợp lệ từ model. Không tự chuyển về Python thuần.")
         total_beats_target = max(8.0, spec.duration_sec * spec.bpm / 60.0)
-        melody = _tokens_to_melody_notes(list(model_tokens), spec, total_beats_target)
+        melody = _tokens_to_melody_notes(tokens, spec, total_beats_target)
         structure = StructureEngine.build(spec)
         harmony = HarmonyEngine.build_plan(spec, structure.spans, melody, rng=random.Random(spec.seed))
         rep = QualityGate.evaluate(melody, spec, harmony, structure)
@@ -443,7 +463,7 @@ def generate_quick_studio(
         "groove": GrooveLibrary.auto_pick(spec),
         "tracks": len(tracks),
         "seed": spec.seed,
-        "engine_used": "AI.ptl" if use_ptl else "Python",
+        "engine_used": "AI.onnx" if use_ai else "Python",
         "piano_roll_notes": pr_notes,
         "explain": explain,
     }
@@ -499,6 +519,77 @@ def get_mix_summary(midi_path: str) -> List[Dict]:
     if not md:
         return []
     return MixAssistant.report(md.tracks)
+
+
+def apply_mix_controls(midi_path: str, volumes: str = "", pans: str = "") -> bool:
+    """Ghi đè CC7 (volume) / CC10 (pan) của từng track theo thiết lập người dùng.
+
+    volumes/pans: chuỗi dạng "Melody:112,Arp:72" (rỗng = giữ nguyên).
+    Ghi ra file tạm rồi thay thế nguyên tử để không làm hỏng MIDI đang dùng.
+    """
+    import os
+    from .midi_io import write_midi
+
+    def parse(spec: str) -> Dict[str, int]:
+        out: Dict[str, int] = {}
+        for part in str(spec or "").replace(";", ",").split(","):
+            if ":" not in part:
+                continue
+            name, _, val = part.partition(":")
+            name = name.strip().lower()
+            if not name:
+                continue
+            try:
+                out[name] = max(0, min(127, int(float(val.strip()))))
+            except Exception:
+                continue
+        return out
+
+    vol_map = parse(volumes)
+    pan_map = parse(pans)
+    if not vol_map and not pan_map:
+        return False
+    md = read_midi(midi_path)
+    if not md or not md.tracks:
+        return False
+    changed = False
+    for tr in md.tracks:
+        key = (tr.name or "").strip().lower()
+        if key in vol_map:
+            val = vol_map[key]
+            tr.cc = [c for c in tr.cc if c[1] != 7] + [(0.0, 7, val)]
+            changed = True
+        if key in pan_map:
+            val = pan_map[key]
+            tr.cc = [c for c in tr.cc if c[1] != 10] + [(0.0, 10, val)]
+            changed = True
+        tr.cc = sorted(tr.cc, key=lambda c: c[0])
+    if not changed:
+        return False
+    tmp_path = midi_path + ".mix.tmp"
+    ok = write_midi(
+        tmp_path,
+        md.tracks,
+        bpm=md.bpm,
+        time_signature=md.time_signature,
+        tpb=md.tpb,
+        key_name="",
+    )
+    if not ok:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
+    try:
+        os.replace(tmp_path, midi_path)
+        return True
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
 
 
 def get_motif_dna_summary(midi_path: str) -> Dict:

@@ -107,11 +107,15 @@ class MixAssistant:
         for tr in tracks:
             p = cls.preset_for(tr)
             avg_vel = (sum(n[3] for n in tr.notes) / len(tr.notes)) if tr.notes else 0.0
+            cc_list = getattr(tr, "cc", []) or []
+            cc7_vals = [int(v) for (_, c, v) in cc_list if c == 7]
+            cc7 = max(cc7_vals) if cc7_vals else None
+            cc10 = next((int(v) for (_, c, v) in cc_list if c == 10), None)
             rows.append({
                 "track": getattr(tr, "name", "?"),
                 "channel": getattr(tr, "channel", 0),
-                "volume_cc7": p["volume"],
-                "pan_cc10": p["pan"],
+                "volume_cc7": p["volume"] if cc7 is None else cc7,
+                "pan_cc10": p["pan"] if cc10 is None else cc10,
                 "avg_vel": round(avg_vel, 1),
                 "notes": len(tr.notes),
             })

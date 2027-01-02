@@ -365,3 +365,103 @@ fun ChevronDownMiniIcon(
         drawPath(p, color, style = Stroke(w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
+
+@Composable
+fun AssetBoxIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val st = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val box = Path().apply {
+            moveTo(w * 0.16f, h * 0.34f)
+            lineTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.84f, h * 0.34f)
+            lineTo(w * 0.84f, h * 0.68f)
+            lineTo(w * 0.50f, h * 0.88f)
+            lineTo(w * 0.16f, h * 0.68f)
+            close()
+        }
+        drawPath(box, color, style = st)
+        drawLine(color, Offset(w * 0.16f, h * 0.34f), Offset(w * 0.50f, h * 0.54f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.84f, h * 0.34f), Offset(w * 0.50f, h * 0.54f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.54f), Offset(w * 0.50f, h * 0.88f), w * 0.09f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun SettingsGearIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val st = Stroke(width = w * 0.09f, cap = StrokeCap.Round)
+        drawCircle(color, radius = w * 0.20f, center = Offset(cx, cy), style = st)
+        for (i in 0 until 8) {
+            val angle = i * PI / 4.0
+            val x1 = cx + cos(angle).toFloat() * w * 0.29f
+            val y1 = cy + sin(angle).toFloat() * h * 0.29f
+            val x2 = cx + cos(angle).toFloat() * w * 0.43f
+            val y2 = cy + sin(angle).toFloat() * h * 0.43f
+            drawLine(color, Offset(x1, y1), Offset(x2, y2), w * 0.10f, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+fun TrashIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val st = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(color, Offset(w * 0.18f, h * 0.28f), Offset(w * 0.82f, h * 0.28f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.38f, h * 0.28f), Offset(w * 0.38f, h * 0.16f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.62f, h * 0.28f), Offset(w * 0.62f, h * 0.16f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.38f, h * 0.16f), Offset(w * 0.62f, h * 0.16f), w * 0.09f, StrokeCap.Round)
+        val body = Path().apply {
+            moveTo(w * 0.26f, h * 0.28f)
+            lineTo(w * 0.32f, h * 0.86f)
+            lineTo(w * 0.68f, h * 0.86f)
+            lineTo(w * 0.74f, h * 0.28f)
+        }
+        drawPath(body, color, style = st)
+        drawLine(color, Offset(w * 0.42f, h * 0.44f), Offset(w * 0.44f, h * 0.72f), w * 0.07f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.58f, h * 0.44f), Offset(w * 0.56f, h * 0.72f), w * 0.07f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun OpenExternalIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val st = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val box = Path().apply {
+            moveTo(w * 0.46f, h * 0.20f)
+            lineTo(w * 0.20f, h * 0.20f)
+            lineTo(w * 0.20f, h * 0.80f)
+            lineTo(w * 0.80f, h * 0.80f)
+            lineTo(w * 0.80f, h * 0.54f)
+        }
+        drawPath(box, color, style = st)
+        drawLine(color, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.82f, h * 0.18f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.60f, h * 0.18f), Offset(w * 0.82f, h * 0.18f), w * 0.09f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.82f, h * 0.18f), Offset(w * 0.82f, h * 0.40f), w * 0.09f, StrokeCap.Round)
+    }
+}

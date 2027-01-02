@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,19 +32,21 @@ import com.microai.musicstudio.ui.StudioColors
 
 /**
  * TopBar mảnh 44dp với logo tự vẽ, chấm trạng thái engine, nhãn Offline,
- * và 3 nút mở bảng Mix / DNA / Cài đặt & Hướng dẫn.
+ * và các nút mở bảng Mix / DNA / Lab / Trạm tài nguyên / Cài đặt.
  */
 @Composable
 fun StudioTopBar(
-    ptlActive: Boolean,
+    aiActive: Boolean,
     privacyMode: Boolean,
     onOpenMix: () -> Unit,
     onOpenDna: () -> Unit,
     onOpenStudioTools: () -> Unit,
+    onOpenAssetManager: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val badgeColor by animateColorAsState(
-        targetValue = if (ptlActive) StudioColors.Success else StudioColors.Secondary,
+        targetValue = if (aiActive) StudioColors.Success else StudioColors.Secondary,
         label = "engineBadgeColor",
     )
 
@@ -110,6 +113,12 @@ fun StudioTopBar(
                 IconButton(onClick = onOpenStudioTools, modifier = Modifier.size(34.dp)) {
                     LabToolsIcon(color = StudioColors.Primary, size = 18.dp)
                 }
+                IconButton(onClick = onOpenAssetManager, modifier = Modifier.size(34.dp)) {
+                    AssetBoxIcon(color = StudioColors.TextPrimary, size = 18.dp)
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+                    SettingsGearIcon(color = StudioColors.TextPrimary, size = 18.dp)
+                }
             }
         }
         HorizontalDivider(thickness = 1.dp, color = StudioColors.Divider)
@@ -118,13 +127,13 @@ fun StudioTopBar(
 
 /**
  * Thanh chọn nguồn sinh nhạc rõ ràng giữa:
- *  - AI Model (.ptl)  → Bắt buộc chạy bằng model thần kinh .ptl, không tự fallback Python.
- *  - Python thuần     → Chạy bộ phối khí thuật toán offline nhanh, ổn định.
+ *  - AI Model (ONNX)   → Chạy model thần kinh ONNX đã tải trong Trạm tài nguyên.
+ *  - Python thuần      → Chạy bộ phối khí thuật toán offline nhanh, ổn định.
  */
 @Composable
 fun EngineModeSelector(
-    usePtlModel: Boolean,
-    ptlAssetAvailable: Boolean,
+    useAiModel: Boolean,
+    aiModelAvailable: Boolean,
     onSelectMode: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,15 +148,15 @@ fun EngineModeSelector(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         EngineTab(
-            label = if (ptlAssetAvailable) "AI Model (.ptl)" else "AI Model (chưa có file)",
-            selected = usePtlModel,
+            label = if (aiModelAvailable) "AI Model (ONNX)" else "AI Model (chưa có file)",
+            selected = useAiModel,
             accent = StudioColors.Primary,
             modifier = Modifier.weight(1f),
             onClick = { onSelectMode(true) },
         )
         EngineTab(
             label = "Python thuần",
-            selected = !usePtlModel,
+            selected = !useAiModel,
             accent = StudioColors.Secondary,
             modifier = Modifier.weight(1f),
             onClick = { onSelectMode(false) },
@@ -159,7 +168,7 @@ fun EngineModeSelector(
 private fun EngineTab(
     label: String,
     selected: Boolean,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -168,10 +177,10 @@ private fun EngineTab(
         modifier = modifier
             .height(30.dp)
             .clip(shape)
-            .background(if (selected) accent.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
             .border(
                 width = if (selected) 1.dp else 0.dp,
-                color = if (selected) accent.copy(alpha = 0.8f) else androidx.compose.ui.graphics.Color.Transparent,
+                color = if (selected) accent.copy(alpha = 0.8f) else Color.Transparent,
                 shape = shape,
             )
             .clickable(onClick = onClick),

@@ -1,6 +1,8 @@
 package com.microai.musicstudio
 
 import android.content.Context
+import com.microai.musicstudio.assets.AssetRegistry
+import com.microai.musicstudio.os.StorageAccess
 import java.io.File
 import kotlin.math.exp
 import kotlin.random.Random
@@ -20,9 +22,9 @@ object PtlModelBridge {
     private const val ASSET_NAME = "music_lite_int8.ptl"
     private var moduleInstance: Any? = null
     private var lastError: String? = null
-    private var loadAttempted = false
 
-    fun modelFile(context: Context): File = File(context.filesDir, ASSET_NAME)
+    // Lưu cùng thư mục công khai /storage/emulated/0/music_model/models/ (không dùng filesDir).
+    fun modelFile(context: Context): File = File(AssetRegistry.modelsDir(context), ASSET_NAME)
 
     fun isModelAssetAvailable(context: Context): Boolean {
         val f = modelFile(context)
@@ -39,11 +41,27 @@ object PtlModelBridge {
         if (target.exists() && target.length() > 1024L) {
             return target
         }
+        if (!StorageAccess.hasStoragePermission(context)) {
+            lastError = "Chưa có quyền truy cập bộ nhớ để chép $ASSET_NAME vào music_model/models/"
+            return null
+        }
         return try {
+            val tmp = File(target.parentFile, target.name + ".part")
             context.assets.open(ASSET_NAME).use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+                tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
             }
-            if (target.exists() && target.length() > 1024L) target else null
+            if (tmp.length() > 1024L) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target
+            } else {
+                tmp.delete()
+                lastError = "File $ASSET_NAME trong assets không hợp lệ"
+                null
+            }
         } catch (e: Exception) {
             lastError = "Không thể chép $ASSET_NAME từ assets: ${e.message}"
             null
@@ -53,8 +71,6 @@ object PtlModelBridge {
     @Synchronized
     fun ensureLoaded(context: Context): Boolean {
         if (moduleInstance != null) return true
-        if (loadAttempted && lastError != null) return false
-        loadAttempted = true
         lastError = null
 
         val file = copyAssetIfNeeded(context)

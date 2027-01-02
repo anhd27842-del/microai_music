@@ -3,4 +3,6 @@
     <files-path name="midi_files" path="." />
     <files-path name="bg_midi_files" path="background_tracks/" />
     <cache-path name="cache_files" path="." />
+    <!-- File WAV/MIDI xuất ra Downloads/MicroAI Studio/ (Android cũ, trước MediaStore) -->
+    <external-path name="public_downloads" path="Download/" />
 </paths>

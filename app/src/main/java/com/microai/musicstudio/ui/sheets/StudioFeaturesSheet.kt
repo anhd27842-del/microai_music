@@ -66,8 +66,8 @@ data class StudioToolsState(
 @Composable
 fun StudioFeaturesSheet(
     tools: StudioToolsState,
-    usePtlModel: Boolean,
-    ptlAssetAvailable: Boolean,
+    useAiModel: Boolean,
+    aiModelAvailable: Boolean,
     hasTrack: Boolean,
     hasPrevTrack: Boolean,
     onSelectEngineMode: (Boolean) -> Unit,
@@ -116,13 +116,13 @@ fun StudioFeaturesSheet(
             ) {
                 Text("NGUỒN SINH NHẠC", color = StudioColors.Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 EngineModeSelector(
-                    usePtlModel = usePtlModel,
-                    ptlAssetAvailable = ptlAssetAvailable,
+                    useAiModel = useAiModel,
+                    aiModelAvailable = aiModelAvailable,
                     onSelectMode = onSelectEngineMode,
                 )
                 Text(
-                    text = if (usePtlModel) {
-                        "Đang chọn AI Model (.ptl): Bắt buộc sinh nốt trực tiếp từ file music_lite_int8.ptl. Nếu thiếu hoặc lỗi model, app sẽ báo lỗi chứ KHÔNG tự chuyển sang Python."
+                    text = if (useAiModel) {
+                        "Đang chọn AI Model (ONNX): Dùng model ONNX trong thư mục music_model/models/. Nếu thiếu hoặc lỗi model, app sẽ báo lỗi rõ ràng."
                     } else {
                         "Đang chọn Python thuần: Dùng thuật toán hoà âm & phối khí offline siêu nhanh, không cần file model nặng."
                     },
@@ -142,7 +142,7 @@ fun StudioFeaturesSheet(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text("HƯỚNG DẪN SỬ DỤNG NHANH", color = StudioColors.Secondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                GuideItem("1. Chọn nguồn nhạc", "Chọn 'AI Model (.ptl)' để chạy mô hình AI thật hoặc 'Python thuần' để tạo nhanh offline.")
+                GuideItem("1. Chọn nguồn nhạc", "Chọn 'AI Model (ONNX)' để chạy mô hình AI thật hoặc 'Python thuần' để tạo nhanh offline. Tải model/SF2 trong Trạm tài nguyên 📦.")
                 GuideItem("2. Chỉnh thông số", "Bấm 5 chip trên đầu màn hình: Cảm xúc, Tông, Tốc độ BPM, Nhạc cụ và Nhịp điệu.")
                 GuideItem("3. Tạo & nghe nhạc", "Bấm 'SINH 8S'. Khi phát, thanh playhead chạy qua nốt nào sẽ phát ra hạt bụi sáng bay lên theo đúng màu của bè nhạc đó.")
                 GuideItem("4. Biến tấu & kéo dài", "'BIẾN TẤU' tạo phiên bản mới theo DNA giai điệu gốc. 'KÉO DÀI' nối thêm 8 giây.")

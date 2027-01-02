@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.microai.musicstudio.os.StorageAccess
 import com.microai.musicstudio.ui.MicroAiStudioTheme
 import com.microai.musicstudio.ui.StudioScreen
 import java.io.File
@@ -41,29 +42,51 @@ class MainActivity : ComponentActivity() {
 fun saveToDownloads(context: Context, midiPath: String?): Boolean {
     midiPath ?: return false
     val src = File(midiPath)
-    if (!src.exists()) return false
+    if (!src.isFile) return false
     return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, src.name)
                 put(MediaStore.Downloads.MIME_TYPE, "audio/midi")
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MicroAI Studio")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
-            resolver.openOutputStream(uri)?.use { out ->
-                src.inputStream().use { input -> input.copyTo(out) }
-            } ?: return false
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            true
+            try {
+                val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("Không mở được đầu ra")
+                out.use { stream ->
+                    src.inputStream().use { input -> input.copyTo(stream) }
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                true
+            } catch (_: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                false
+            }
         } else {
+            if (!StorageAccess.hasStoragePermission(context)) return false
             val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            downloads.mkdirs()
-            val dst = File(downloads, src.name)
-            src.copyTo(dst, overwrite = true)
+            val dir = File(downloads, "MicroAI Studio")
+            if (!dir.exists() && !dir.mkdirs()) return false
+            var dst = File(dir, src.name)
+            if (dst.exists()) {
+                val base = src.nameWithoutExtension
+                val ext = src.extension
+                var i = 1
+                while (dst.exists() && i < 1000) {
+                    val name = if (ext.isNotEmpty()) "${base}_$i.$ext" else "${base}_$i"
+                    dst = File(dir, name)
+                    i++
+                }
+            }
+            src.copyTo(dst, overwrite = false)
             true
         }
     } catch (_: Exception) {

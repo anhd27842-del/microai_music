@@ -43,9 +43,11 @@ fun ActionButtonsGrid(
     isGenerating: Boolean,
     hasTrack: Boolean,
     onGenerate: () -> Unit,
+    onGenerateAi: () -> Unit,
     onVary: () -> Unit,
     onExtend: () -> Unit,
     onSave: () -> Unit,
+    onExportWav: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -122,6 +124,42 @@ fun ActionButtonsGrid(
             ) {
                 SaveMidiIcon(
                     color = if (hasTrack) StudioColors.Success else StudioColors.TextMuted,
+                    size = 20.dp,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StudioActionButton(
+                text = "SINH AI",
+                backgroundBrush = Brush.horizontalGradient(
+                    listOf(StudioColors.Primary, StudioColors.PrimaryEnd)
+                ),
+                borderColor = StudioColors.Primary.copy(alpha = 0.7f),
+                textColor = StudioColors.TextPrimary,
+                enabled = !isGenerating,
+                modifier = Modifier.weight(1f),
+                onClick = onGenerateAi,
+            ) {
+                SparkleGenIcon(color = StudioColors.TextPrimary, size = 20.dp)
+            }
+
+            StudioActionButton(
+                text = "XUẤT WAV",
+                backgroundBrush = Brush.horizontalGradient(
+                    listOf(StudioColors.Surface, StudioColors.Surface)
+                ),
+                borderColor = if (hasTrack) StudioColors.Secondary else StudioColors.Divider,
+                textColor = if (hasTrack) StudioColors.TextPrimary else StudioColors.TextMuted,
+                enabled = !isGenerating && hasTrack,
+                modifier = Modifier.weight(1f),
+                onClick = onExportWav,
+            ) {
+                SaveMidiIcon(
+                    color = if (hasTrack) StudioColors.Secondary else StudioColors.TextMuted,
                     size = 20.dp,
                 )
             }

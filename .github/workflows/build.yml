@@ -3,9 +3,9 @@ name: HeHe Thin APK (model tải trong app)
 # GĐ 4 — "Thin APK + Asset Manager":
 #   * APK KHÔNG nhúng model 320MB → chỉ ~20-25MB.
 #   * Nhúng TimGM6mb.sf2 (~6MB) để máy nghe được ngay lần đầu (Cách B).
-#   * music_int8_balanced.onnx do người dùng tải trong app (📦 → /storage/…/music_model/models/).
+#   * music_int8_balanced.onnx do người dùng tải trong app (📦 → /storage/emulated/0/music_model/models/).
 #   * Có tuỳ chọn build kèm model khi kích hoạt workflow_dispatch embed_model=true
-#     (chỉ dùng cho bản nội bộ — APK >350MB không tải qua Play Store được).
+#     (app sẽ tự chép asset nhúng ra /storage/emulated/0/music_model/ khi có quyền bộ nhớ).
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Setup Python 3.11 (for Chaquopy)
         uses: actions/setup-python@v5
@@ -54,23 +54,28 @@ jobs:
       - name: Download SoundFont (nhúng APK — Cách B)
         if: ${{ github.event_name == 'push' || inputs.embed_soundfont }}
         run: |
+          set -e
           mkdir -p app/src/main/assets
           wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/TimGM6mb.sf2" \
                -O app/src/main/assets/TimGM6mb.sf2
           # Link HuggingFace phải là resolve/main/... (KHÔNG phải /blob/)
           head -c 4 app/src/main/assets/TimGM6mb.sf2 | grep -q "RIFF" \
             || { echo "❌ TimGM6mb.sf2 không phải RIFF — link sai/404 HTML"; exit 1; }
-          echo "SHA256(TimGM6mb.sf2)=$(sha256sum app/src/main/assets/TimGM6mb.sf2 | cut -d' ' -f1)"
+          # Ghim SHA256 theo metadata LFS của HuggingFace để tránh file bị thay thế.
+          echo "c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854  app/src/main/assets/TimGM6mb.sf2" \
+            | sha256sum -c -
           ls -lh app/src/main/assets/
 
       - name: (Tuỳ chọn) Nhúng model ONNX vào APK
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.embed_model }}
         run: |
+          set -e
           wget -q "https://huggingface.co/Mr-hehe/HeHe/resolve/main/music_int8_balanced.onnx" \
                -O app/src/main/assets/music_int8_balanced.onnx
           SIZE=$(stat -c%s app/src/main/assets/music_int8_balanced.onnx)
           [ "$SIZE" -gt 300000000 ] || { echo "❌ Model ONNX quá nhỏ ($SIZE) — tải lỗi"; exit 1; }
-          echo "SHA256(onnx)=$(sha256sum app/src/main/assets/music_int8_balanced.onnx | cut -d' ' -f1)"
+          echo "bc56ec6171a09917d144893d04cc877bd9ec5e2ee300fb2c08a70ba6eb1be6bc  app/src/main/assets/music_int8_balanced.onnx" \
+            | sha256sum -c -
 
       - name: Verify thin assets
         run: |
@@ -93,13 +98,19 @@ jobs:
         run: gradle :app:assembleDebug --stacktrace
 
       - name: Report APK size
+        env:
+          EMBED_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.embed_model || false }}
         run: |
           ls -lh app/build/outputs/apk/debug/
           APK=app/build/outputs/apk/debug/app-debug.apk
           SIZE=$(stat -c%s "$APK")
           echo "APK: $SIZE bytes (~$((SIZE/1024/1024))MB)"
-          if [ "$SIZE" -gt 120000000 ]; then
-            echo "❌ APK >120MB — model/soundfont lớn đang bị nhúng nhầm"; exit 1
+          LIMIT=120000000
+          if [ "$EMBED_MODEL" = "true" ]; then
+            LIMIT=500000000
+          fi
+          if [ "$SIZE" -gt "$LIMIT" ]; then
+            echo "❌ APK >$((LIMIT/1024/1024))MB — model/soundfont lớn đang bị nhúng nhầm"; exit 1
           fi
           echo "sha256=$(sha256sum "$APK" | cut -d' ' -f1)"
 
